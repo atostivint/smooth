@@ -488,3 +488,4 @@ Not on this PC. It needs the Antigravity CLI, agy = Nie ma go na tym komputerze.
 Reads your OpenCode Go plan from opencode.ai = Czyta Twój plan OpenCode Go z opencode.ai
 No limits came back. The opencode.ai session may have expired = Nie odczytano limitów. Sesja opencode.ai mogła wygasnąć
 Needs the opencode.ai session that Claude Code Usage Monitor saves = Wymaga sesji opencode.ai, którą zapisuje Claude Code Usage Monitor
+T3 Code and OpenCode are not on this computer = Nie ma na tym komputerze T3 Code ani OpenCode

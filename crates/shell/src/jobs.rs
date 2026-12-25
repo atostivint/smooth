@@ -1,5 +1,5 @@
 //! Work done away from the interface: files, network, pictures. Each job sends its result back.
-use smooth_core::agents::Agent;
+use smooth_core::agents::{Agent, Source};
 use smooth_core::color::Color;
 use smooth_core::date::{self, Date};
 use smooth_core::feeds::{self, Town, Weather};
@@ -452,8 +452,15 @@ fn t3_files() -> Option<Vec<PathBuf>> {
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        let mut all = vec![];
+        let mut found = false;
+        for (rows, source) in [(os::agents::root().and_then(|r| os::agents::read(&r)), Source::T3), (os::opencode::root().and_then(|r| os::opencode::read(&r)), Source::OpenCode)] {
+            if let Some(rows) = rows {
+                found = true;
+                all.extend(smooth_core::agents::agents(&rows, source));
+            }
+        }
+        link.send(Msg::Agents(found.then_some(all)));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

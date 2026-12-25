@@ -50,8 +50,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 Antigravity (through its own CLI, `agy usage`) and OpenCode Go are there too, off until you switch them on under *Settings → AI limits*.
 
-**Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
+**Agents.** If you let several of them work in T3 Code or OpenCode, the pill can tell you when one is done or has a question
+(in T3 Code also when one waits for your permission), and a click opens that thread or session. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
@@ -140,6 +140,7 @@ else talks to the network only once you switch it on:
 | AI plan limits | the `https://` addresses you add, if any |
 | Antigravity limits | asks the Antigravity CLI (`agy usage --json`), which asks Google; off until switched on |
 | OpenCode Go limits | asks opencode.ai with the session Claude Code Usage Monitor keeps on this computer; off until switched on |
+| OpenCode agents | reads the sessions OpenCode keeps on this computer, like those of T3 Code; off until switched on |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the

@@ -1,8 +1,25 @@
-//! What the agents of T3 Code are doing, worked out from its own records.
+//! What the agents of T3 Code and OpenCode are doing, worked out from their own records.
 use crate::config::Agents;
 use serde_json::Value;
 
-/// One thread the way T3 Code keeps it. What does not apply is empty.
+/// The program an agent belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    T3,
+    OpenCode,
+}
+impl Source {
+    /// What the program is called, for notifications and accessibility.
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::T3 => "T3 Code",
+            Source::OpenCode => "OpenCode",
+        }
+    }
+}
+
+/// One thread the way its program keeps it. What does not apply is empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: String,
@@ -54,6 +71,7 @@ pub struct Agent {
     pub project: String,
     pub run: String,
     pub phase: Phase,
+    pub source: Source,
 }
 
 /// The same rules T3 Code itself goes by.
@@ -81,9 +99,12 @@ fn phase(r: &Row) -> Phase {
 }
 
 /// The threads the user has started. When a helper of one of them waits, the thread does.
-pub fn agents(rows: &[Row]) -> Vec<Agent> {
-    let mut out: Vec<Agent> =
-        rows.iter().filter(|r| r.parent.is_empty()).map(|r| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r) }).collect();
+pub fn agents(rows: &[Row], source: Source) -> Vec<Agent> {
+    let mut out: Vec<Agent> = rows
+        .iter()
+        .filter(|r| r.parent.is_empty())
+        .map(|r| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r), source })
+        .collect();
     for r in rows.iter().filter(|r| !r.parent.is_empty()) {
         let asks = phase(r);
         if !asks.waits() {
@@ -109,7 +130,7 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
 pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
     now.iter()
         .filter(|a| {
-            let before = was.iter().find(|b| b.id == a.id);
+            let before = was.iter().find(|b| b.id == a.id && b.source == a.source);
             match a.phase {
                 Phase::Idle | Phase::Working => false,
                 Phase::Question | Phase::Approval => before.is_none_or(|b| b.phase != a.phase),
@@ -126,7 +147,7 @@ mod tests {
         Row { id: id.into(), title: format!("{id} "), run: "1".into(), status: status.into(), ..Default::default() }
     }
     fn one(r: Row) -> Phase {
-        agents(&[r])[0].phase
+        agents(&[r], Source::T3)[0].phase
     }
     #[test]
     fn each_state_has_its_meaning() {
@@ -151,22 +172,24 @@ mod tests {
     #[test]
     fn a_helper_speaks_through_its_thread() {
         let asks = Row { parent: "b".into(), request: "command".into(), ..row("c", "running") };
-        let v = agents(&[row("a", "running"), Row { parent: "a".into(), ..row("b", "running") }, asks.clone()]);
-        assert_eq!((v.len(), v[0].phase, v[0].title.as_str()), (1, Phase::Approval, "a"));
+        let v = agents(&[row("a", "running"), Row { parent: "a".into(), ..row("b", "running") }, asks.clone()], Source::OpenCode);
+        assert_eq!((v.len(), v[0].phase, v[0].title.as_str(), v[0].source), (1, Phase::Approval, "a", Source::OpenCode));
         // One that goes in circles.
-        assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks]).is_empty());
+        assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks], Source::OpenCode).is_empty());
     }
     #[test]
     fn only_changes_are_news() {
-        let v = |s: &str, run: &str| agents(&[Row { run: run.into(), ..row("a", s) }]);
+        let v = |s: &str, run: &str| agents(&[Row { run: run.into(), ..row("a", s) }], Source::T3);
         let phases = |was: &[Agent], now: &[Agent]| news(was, now).iter().map(|a| a.phase).collect::<Vec<_>>();
         assert_eq!(phases(&v("running", "1"), &v("completed", "1")), [Phase::Done]);
         assert_eq!(phases(&v("completed", "1"), &v("completed", "2")), [Phase::Done], "it was over before the next look");
         assert_eq!(phases(&v("completed", "1"), &v("completed", "1")), []);
         assert_eq!(phases(&[], &v("completed", "1")), []);
         assert_eq!(phases(&v("running", "1"), &v("interrupted", "1")), []);
-        let asks = agents(&[Row { request: "user_input".into(), ..row("a", "running") }]);
+        let asks = agents(&[Row { request: "user_input".into(), ..row("a", "running") }], Source::T3);
         assert_eq!(phases(&v("running", "1"), &asks), [Phase::Question]);
+        let other = agents(&[Row { run: "1".into(), ..row("a", "completed") }], Source::OpenCode);
+        assert!(news(&v("running", "1"), &other).is_empty(), "the same id in another program is another agent");
         assert_eq!(phases(&asks, &asks), []);
         assert!(!Phase::Done.wanted(Agents::Needed) && Phase::Done.wanted(Agents::All) && !Phase::Question.wanted(Agents::Off));
     }

@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::agents::Source;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -189,12 +190,16 @@ impl App {
                 }
                 self.todos_changed();
             }
-            Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
+            Act::Agent(source, id) => {
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(source, id.clone())) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                let link = match source {
+                    Source::T3 => smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)),
+                    Source::OpenCode => smooth_platform::opencode::link(&id),
+                };
+                if let Some(link) = link {
                     self.act(Act::Url(link), at);
                 }
             }

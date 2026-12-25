@@ -1,6 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Source};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
@@ -178,8 +178,8 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
-    /// Show a thread of T3 Code.
-    Agent(String),
+    /// Show a thread of T3 Code, or a session of OpenCode.
+    Agent(Source, String),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -263,8 +263,8 @@ pub struct Toast {
 pub enum To {
     /// Whoever sent it.
     Sender,
-    /// A thread of T3 Code.
-    Thread(String),
+    /// A thread of T3 Code, or a session of OpenCode.
+    Thread(Source, String),
     Update,
 }
 
@@ -413,6 +413,7 @@ pub struct State {
     pub switch: Vec<isize>,
     pub monitor: isize,
     pub claude_ready: bool,
+    pub opencode_ready: bool,
     pub autostart: bool,
 }
 
@@ -490,6 +491,7 @@ impl State {
             switch: vec![],
             monitor: 0,
             claude_ready: false,
+            opencode_ready: false,
             autostart: false,
         }
     }
@@ -577,6 +579,21 @@ impl State {
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
     }
+    /// OpenCode, if it is installed.
+    pub fn opencode(&self) -> Option<&os::apps::App> {
+        self.apps.iter().find(|a| a.name.starts_with("OpenCode"))
+    }
+    /// Whether this app is OpenCode: the desktop and its dev builds have names of their own.
+    pub fn is_opencode(&self, id: &str) -> bool {
+        self.app(id).is_some_and(|a| a.name.starts_with("OpenCode"))
+    }
+    /// The program an agent belongs to, if it is installed.
+    pub fn agent_app(&self, source: Source) -> Option<&os::apps::App> {
+        match source {
+            Source::T3 => self.t3(),
+            Source::OpenCode => self.opencode(),
+        }
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
         let all = || self.agents.iter().flatten();
@@ -589,7 +606,8 @@ impl State {
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        let waits = || self.agents.iter().flatten().any(|a| a.phase.waits());
+        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && (self.t3().is_some_and(|a| a.id == t.id) || self.is_opencode(&t.id)) && waits()
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {
