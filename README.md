@@ -50,7 +50,9 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 
 **Agents.** If you let several of them work in T3 Code or OpenCode, the pill can tell you when one is done or has a question
-(in T3 Code also when one waits for your permission), and a click opens that thread or session. Off until you switch it on under *Notifications*.
+(in T3 Code also when one waits for your permission), and a click brings the open thread or session forward. OpenCode Dev and
+OpenCode are separate apps with their own icons and names, and both are followed, as are older OpenCode databases. Off until
+you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.

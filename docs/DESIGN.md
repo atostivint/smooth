@@ -213,7 +213,13 @@ OpenCode's sessions come from `~/.local/share/opencode/opencode.db` in the same 
 archived, their title, folder, parent and state columns — never their messages. A session is at work while `time_busy` is newer than
 `time_idle`, or while it holds an execution claim or a waiting doorbell; otherwise `idle_outcome` says whether it finished or failed.
 A `question` tool still running is a question waiting for the user. Pending permissions live only in OpenCode's memory, so those sessions
-show as working. A click opens `opencode://session/<id>`, the address the OpenCode desktop app takes.
+show as working. Databases from before OpenCode 2 have only the `session` and `message` tables; there the last message says whether
+the session is at work, finished, failed or was interrupted.
+
+A click hands `opencode://session/<id>` to the OpenCode that is already open — its own program, not the shared `opencode://` URL
+registration, which OpenCode Dev and stable both claim — so the existing window comes forward instead of a second one opening. If
+none is open, the installed one starts. OpenCode Dev (blue) and OpenCode (black) are separate apps, so the icon and name follow the
+client whose window was seen last.
 
 Windows gives other programs the words of a notification but not its picture. That is in the original text, which Windows keeps in
 `wpndatabase.db`; it is opened read-only, with the SQLite that comes with Windows, and only when there is a new notification. If that ever stops working, the icon of the app

@@ -195,12 +195,29 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                let link = match source {
-                    Source::T3 => smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)),
-                    Source::OpenCode => smooth_platform::opencode::link(&id),
-                };
-                if let Some(link) = link {
-                    self.act(Act::Url(link), at);
+                match source {
+                    Source::T3 => {
+                        if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                            self.act(Act::Url(link), at);
+                        }
+                    }
+                    Source::OpenCode => {
+                        if let Some(link) = smooth_platform::opencode::link(&id) {
+                            // Hand the link to the OpenCode that is already in use. Its own program
+                            // gives it to the running window; the shared URL scheme might belong
+                            // to another OpenCode (Dev and stable both register `opencode://`).
+                            let exe = self
+                                .st
+                                .opencode_exe
+                                .clone()
+                                .filter(|p| std::path::Path::new(p).is_file())
+                                .or_else(|| self.st.opencode().map(|a| a.target.clone()).filter(|p| std::path::Path::new(p).is_file()));
+                            match exe {
+                                Some(exe) if smooth_platform::util::run(&exe, &format!("\"{link}\""), false) => {}
+                                _ => self.act(Act::Url(link), at),
+                            }
+                        }
+                    }
                 }
             }
             Act::NoteOpen(id) => {

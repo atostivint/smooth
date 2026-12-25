@@ -62,9 +62,39 @@ fn folder(dir: &str) -> String {
     }
 }
 
+/// OpenCode before the v2 database: no state columns on the session, so the last message says
+/// whether it is at work, finished, failed or was interrupted. A question tool still running in
+/// that message is a question the user has not answered yet.
+const LEGACY: &CStr = c"
+SELECT s.id, COALESCE(s.title, ''), COALESCE(s.directory, ''), COALESCE(s.parent_id, ''),
+  COALESCE(CAST(json_extract(m.data, '$.time.created') AS TEXT), ''),
+  CASE
+    WHEN m.id IS NULL THEN ''
+    WHEN json_extract(m.data, '$.role') = 'user' THEN 'running'
+    WHEN json_extract(m.data, '$.role') = 'assistant' AND json_extract(m.data, '$.time.completed') IS NULL THEN 'running'
+    WHEN json_extract(m.data, '$.error.name') IS NOT NULL AND json_extract(m.data, '$.error.name') <> 'MessageAbortedError' THEN 'failed'
+    WHEN json_extract(m.data, '$.error.name') = 'MessageAbortedError' THEN ''
+    ELSE 'completed'
+  END,
+  0,
+  CASE WHEN m.id IS NOT NULL AND json_extract(m.data, '$.role') = 'assistant' AND EXISTS (
+    SELECT 1 FROM part p WHERE p.message_id = m.id AND json_extract(p.data, '$.type') = 'tool'
+      AND json_extract(p.data, '$.tool') = 'question' AND json_extract(p.data, '$.state.status') = 'running'
+  ) THEN 'user_input' ELSE '' END
+FROM session s
+LEFT JOIN message m ON m.id = (
+  SELECT m2.id FROM message m2 WHERE m2.session_id = s.id ORDER BY m2.time_created DESC, m2.id DESC LIMIT 1
+)
+WHERE s.time_updated > (CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?1 * 86400000)
+  AND s.time_archived IS NULL
+ORDER BY s.time_updated DESC
+LIMIT 300";
+
 /// `None` when there is no such database, or one of a version this does not understand.
 pub fn read(root: &Path) -> Option<Vec<Row>> {
-    let rows = Db::open(&database(root))?.rows(SESSIONS, 2)?;
+    let db = Db::open(&database(root))?;
+    // OpenCode 2 keeps sessions in `session_v2`; older ones only have the `session` table.
+    let rows = db.rows(SESSIONS, 2).or_else(|| db.rows(LEGACY, 2))?;
     let row = |v: Vec<String>| {
         let [id, title, directory, parent, run, status, queued, request] = <[String; 8]>::try_from(v).ok()?;
         let title = if title.trim().is_empty() { "OpenCode".into() } else { title };
