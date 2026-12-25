@@ -341,6 +341,20 @@ pub fn opencode(json: &str, seen: i64) -> Option<Plan> {
     Some(Plan { id: "opencode-go".into(), name: name.into(), maker: "OpenCode".into(), windows, seen, spare: 0 })
 }
 
+/// The Mistral budgets as api.mistral.ai reports them: the monthly Vibe allowance and the API
+/// budget, each saying what share of it is used. They become two windows of one Mistral account.
+pub fn mistral(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let budget = |key: &str, label: &str| {
+        let b = v.get(key).filter(|b| b.is_object())?;
+        let used = num(b, &["usage_percentage"]).or_else(|| b.pointer("/windows/0/usage_percentage").and_then(|x| x.as_f64()))?;
+        let resets_at = b.get("reset_at").and_then(moment).or_else(|| b.pointer("/windows/0/resets_at").and_then(moment)).unwrap_or(0);
+        Some(Window { label: label.into(), used: used.clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY })
+    };
+    let windows: Vec<Window> = [budget("vibe_budget", "Vibe"), budget("api_budget", "API")].into_iter().flatten().collect();
+    (!windows.is_empty()).then(|| Plan { id: "mistral".into(), name: "Mistral".into(), maker: "Mistral".into(), windows, seen, spare: 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,6 +448,26 @@ mod tests {
         assert_eq!(opencode(&OPENCODE.replace("17122219477", "99999999999"), 0).unwrap().windows[2].used, 100.0);
         for bad in ["", "{}", r#"{"access":{}}"#, r#"{"access":{"meters":{}}}"#, r#"{"access":{"meters":{"week":{"limitMicroCents":"0","usedMicroCents":"5"}}}}"#] {
             assert_eq!(opencode(bad, 0), None, "{bad}");
+        }
+    }
+    const MISTRAL: &str = r#"{"vibe_budget":{"usage_percentage":100.0,"initial_budget":255.0,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"month","counts_for":"customer","amount":255.0,"used":255.0,"usage_percentage":100.0,"included":true,"resets_at":"2027-01-01T00:00:00Z"}]},"api_budget":{"usage_percentage":1.0478217466666666,"initial_budget":25.5,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"month","counts_for":"customer","amount":25.5,"used":0.2671945454,"usage_percentage":1.0478217466666666,"included":true,"resets_at":"2027-01-01T00:00:00Z"}]},"merged":false,"usage_percentage":1.0478217466666666,"initial_budget":25.5,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z"}"#;
+    #[test]
+    fn reads_mistral() {
+        let p = mistral(MISTRAL, 9).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen, p.spare), ("mistral", "Mistral", "Mistral", 9, 0));
+        assert_eq!(p.windows.len(), 2);
+        assert_eq!((p.windows[0].label.as_str(), p.windows[1].label.as_str()), ("Vibe", "API"));
+        assert_eq!(p.windows[0].used, 100.0);
+        assert!((p.windows[1].used - 1.0478).abs() < 0.001);
+        let jan1 = Date::new(2027, 1, 1).days() * DAY;
+        assert_eq!([p.windows[0].resets_at, p.windows[1].resets_at], [jan1, jan1]);
+        assert_eq!(p.windows.iter().map(|w| w.length).collect::<Vec<_>>(), [30 * DAY, 30 * DAY]);
+        assert_eq!((p.main(Number::Fullest, 0).unwrap().label.as_str(), p.main(Number::Session, 0).unwrap().label.as_str(), p.main(Number::Week, 0).unwrap().label.as_str()), ("Vibe", "Vibe", "Vibe"));
+        assert_eq!(mistral(r#"{"vibe_budget":{"usage_percentage":42.5,"reset_at":"2027-01-01T00:00:00Z"}}"#, 0).unwrap().windows.len(), 1);
+        let p = mistral(r#"{"api_budget":{"windows":[{"usage_percentage":7.5,"resets_at":"2027-01-01T00:00:00Z"}]}}"#, 0).unwrap();
+        assert_eq!((p.windows[0].label.as_str(), p.windows[0].used), ("API", 7.5));
+        for bad in ["", "{}", r#"{"vibe_budget":null,"api_budget":null}"#, r#"{"merged":true,"usage_percentage":5}"#] {
+            assert_eq!(mistral(bad, 0), None, "{bad}");
         }
     }
     #[test]

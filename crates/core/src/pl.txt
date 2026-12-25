@@ -489,3 +489,6 @@ Reads your OpenCode Go plan from opencode.ai = Czyta Twój plan OpenCode Go z op
 No limits came back. The opencode.ai session may have expired = Nie odczytano limitów. Sesja opencode.ai mogła wygasnąć
 Needs the opencode.ai session that Claude Code Usage Monitor saves = Wymaga sesji opencode.ai, którą zapisuje Claude Code Usage Monitor
 T3 Code and OpenCode are not on this computer = Nie ma na tym komputerze T3 Code ani OpenCode
+Reads your Vibe and API budgets from Mistral = Czyta Twoje budżety Vibe i API z Mistrala
+No limits came back. Check that Vibe is signed in = Nie odczytano limitów. Sprawdź, czy Vibe jest zalogowany
+Not on this PC. It needs a Mistral Vibe login or MISTRAL_API_KEY = Nie ma go na tym komputerze. Wymaga logowania do Mistral Vibe lub MISTRAL_API_KEY

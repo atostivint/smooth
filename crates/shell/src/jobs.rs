@@ -365,6 +365,8 @@ pub struct Found {
     pub antigravity: Option<usize>,
     /// Accounts of the OpenCode Go plan; `None` when no session for it is on this PC.
     pub opencode: Option<usize>,
+    /// Accounts of the Mistral budgets; `None` when there is no Mistral key on this PC.
+    pub mistral: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -442,6 +444,55 @@ fn opencode(workspace: &str, cookie: &str) -> Option<Plan> {
     plan
 }
 
+/// The Mistral API key Vibe keeps: the environment, its `.env`, or Windows Credential Manager.
+fn mistral_key() -> Option<String> {
+    let nonempty = |v: String| Some(v).filter(|v| !v.is_empty());
+    if let Some(k) = std::env::var("MISTRAL_API_KEY").ok().and_then(|v| nonempty(v.trim().to_string())) {
+        return Some(k);
+    }
+    let vibe = std::env::var_os("VIBE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".vibe")));
+    if let Some(k) = vibe.and_then(|d| std::fs::read_to_string(d.join(".env")).ok()).and_then(|t| dotenv_value(&t, "MISTRAL_API_KEY")) {
+        return Some(k);
+    }
+    ["MISTRAL_API_KEY@ai.mistral.vibe", "MISTRAL_API_KEY@vibe"].iter().find_map(|t| os::cred::generic(t))
+}
+
+/// One value out of a `.env` file: `KEY=value`, with an optional `export`, quotes or trailing comment.
+fn dotenv_value(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim().strip_prefix("export ").unwrap_or(line.trim()).trim();
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        let v = match v.chars().next() {
+            Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or(""),
+            _ => v.split('#').next().unwrap_or("").trim(),
+        };
+        if !v.is_empty() {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// Asks Mistral what is left of the Vibe and API budgets, at most every few minutes; a failure is
+/// tried again after a minute.
+fn mistral(key: &str) -> Option<Plan> {
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    let wait = if kept.as_ref().is_some_and(|k| k.1.is_some()) { 300 } else { 60 };
+    if let Some((_, plan)) = kept.as_ref().filter(|k| k.0.elapsed().as_secs() < wait) {
+        return plan.clone();
+    }
+    let auth = format!("Bearer {key}");
+    let headers = [("Authorization", auth.as_str()), ("Accept", "application/json")];
+    let plan = os::web::get_with("https://api.mistral.ai/v1/billing/budget", &headers).ok().and_then(|t| usage::mistral(&t, os::util::now()));
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
+}
+
 /// Where T3 Code keeps the state of its providers, one file for each.
 fn t3_files() -> Option<Vec<PathBuf>> {
     let dir = std::fs::read_dir(os::agents::root()?.join("caches")).ok()?;
@@ -493,12 +544,21 @@ fn read_limits(cfg: &smooth_core::config::Ai) -> (Vec<Plan>, Found) {
     if cfg.opencode {
         all.extend(oc_plan);
     }
+    let m_key = mistral_key();
+    let m_plan = match (&m_key, cfg.mistral) {
+        (Some(key), true) => mistral(key),
+        _ => None,
+    };
+    let m_found = m_key.as_ref().map(|_| m_plan.is_some() as usize);
+    if cfg.mistral {
+        all.extend(m_plan);
+    }
     let files = t3_files();
     let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
     // It reads all accounts together, so one that stayed behind was removed there.
     let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
     t3.retain(|p| p.seen > newest - 86400);
-    let mut found = Found { t3: files.map(|_| t3.len()), antigravity: agy_found, opencode: oc_found, own: vec![] };
+    let mut found = Found { t3: files.map(|_| t3.len()), antigravity: agy_found, opencode: oc_found, mistral: m_found, own: vec![] };
     if cfg.t3 {
         all.extend(t3);
     }

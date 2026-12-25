@@ -370,6 +370,17 @@ fn rows(l: &mut List, p: Page) {
                 }
                 None => drop(l.row("OpenCode", tr("Needs the opencode.ai session that Claude Code Usage Monitor saves"), 0.0)),
             }
+            match st.found.mistral {
+                Some(n) => {
+                    let sub = match (cfg.ai.mistral, n) {
+                        (false, _) => tr("Reads your Vibe and API budgets from Mistral").to_string(),
+                        (true, 0) => tr("No limits came back. Check that Vibe is signed in").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("Mistral", &sub, cfg.ai.mistral, |c| c.ai.mistral ^= true)
+                }
+                None => drop(l.row("Mistral", tr("Not on this PC. It needs a Mistral Vibe login or MISTRAL_API_KEY"), 0.0)),
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

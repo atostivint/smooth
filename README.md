@@ -48,7 +48,8 @@ its file is, or uninstalls it.
 quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
-Antigravity (through its own CLI, `agy usage`) and OpenCode Go are there too, off until you switch them on under *Settings → AI limits*.
+Antigravity (through its own CLI, `agy usage`), OpenCode Go and Mistral (the Vibe and API budgets) are there too, off until you switch
+them on under *Settings → AI limits*.
 
 **Agents.** If you let several of them work in T3 Code or OpenCode, the pill can tell you when one is done or has a question
 (in T3 Code also when one waits for your permission), and a click brings the open thread or session forward. OpenCode Dev and
@@ -142,13 +143,15 @@ else talks to the network only once you switch it on:
 | AI plan limits | the `https://` addresses you add, if any |
 | Antigravity limits | asks the Antigravity CLI (`agy usage --json`), which asks Google; off until switched on |
 | OpenCode Go limits | asks opencode.ai with the session Claude Code Usage Monitor keeps on this computer; off until switched on |
+| Mistral limits | asks api.mistral.ai with the key Vibe keeps in Windows Credential Manager, `MISTRAL_API_KEY` or `~/.vibe/.env`; off until switched on |
 | OpenCode agents | reads the sessions OpenCode keeps on this computer, like those of T3 Code; off until switched on |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. Antigravity and
-OpenCode Go are asked only once you switch them on: Antigravity through its own CLI, OpenCode with the session Claude Code
-Usage Monitor already holds. The pictures of people in notifications come from the list of notifications Windows keeps.
+status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. Antigravity,
+OpenCode Go and Mistral are asked only once you switch them on: Antigravity through its own CLI, OpenCode with the session Claude
+Code Usage Monitor already holds, Mistral with the key Vibe keeps on this PC. The pictures of people in notifications come from the
+list of notifications Windows keeps.
 
 ## Limits from anywhere
 
