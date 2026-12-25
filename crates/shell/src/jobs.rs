@@ -362,8 +362,85 @@ fn age(p: &std::path::Path) -> Option<i64> {
 pub struct Found {
     /// Accounts T3 Code knows; `None` when it is not on this PC.
     pub t3: Option<usize>,
+    /// Accounts the Antigravity CLI reported; `None` when `agy` is not on this PC.
+    pub antigravity: Option<usize>,
+    /// Accounts of the OpenCode Go plan; `None` when no session for it is on this PC.
+    pub opencode: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
+}
+
+/// Where the Antigravity CLI is: on the PATH, or where its installer puts it on Windows.
+fn agy_exe() -> Option<PathBuf> {
+    let exe = |p: PathBuf| p.is_file().then_some(p);
+    let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).filter(|d| !d.as_os_str().is_empty()).map(|d| d.join("agy.exe")).find_map(exe));
+    on_path.or_else(|| {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        [local.join("agy").join("bin").join("agy.exe"), local.join("Programs").join("agy").join("bin").join("agy.exe"), local.join("agy").join("agy.exe")].into_iter().find_map(exe)
+    })
+}
+
+/// Runs `agy usage --json` without a window, and gives up after twenty seconds.
+fn run_agy(exe: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    let mut child = Command::new(exe).args(["usage", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < Duration::from_secs(20) => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = vec![];
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// What the Antigravity CLI says is left of its quotas. The command asks Google and takes a few
+/// seconds to start, so it runs every few minutes at most, and a minute after a failure.
+fn antigravity(exe: &std::path::Path) -> Vec<Plan> {
+    static KEPT: Mutex<Option<(Instant, Vec<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    let wait = if kept.as_ref().is_some_and(|k| !k.1.is_empty()) { 300 } else { 60 };
+    if let Some((_, plans)) = kept.as_ref().filter(|k| k.0.elapsed().as_secs() < wait) {
+        return plans.clone();
+    }
+    let plans = run_agy(exe).map(|t| usage::antigravity(&t, os::util::now())).unwrap_or_default();
+    *kept = Some((Instant::now(), plans.clone()));
+    plans
+}
+
+/// Where Claude Code Usage Monitor keeps the opencode.ai console session it reads the OpenCode Go
+/// limits with: the workspace and the cookie. Its file holds nothing else Smooth needs.
+fn opencode_login() -> Option<(String, String)> {
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Roaming")))?;
+    let text = std::fs::read_to_string(roaming.join("opencode-go").join("config.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('﻿')).ok()?;
+    let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    Some((field("workspaceId")?, field("authCookie")?))
+}
+
+/// Asks opencode.ai what is left of the OpenCode Go plan, at most every few minutes; a failure is
+/// tried again after a minute.
+fn opencode(workspace: &str, cookie: &str) -> Option<Plan> {
+    static KEPT: Mutex<Option<(Instant, Option<Plan>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    let wait = if kept.as_ref().is_some_and(|k| k.1.is_some()) { 300 } else { 60 };
+    if let Some((_, plan)) = kept.as_ref().filter(|k| k.0.elapsed().as_secs() < wait) {
+        return plan.clone();
+    }
+    let headers = [("x-org-id", workspace), ("Cookie", cookie), ("Accept", "application/json")];
+    let plan = os::web::get_with("https://opencode.ai/console/api/go/status", &headers).ok().and_then(|t| usage::opencode(&t, os::util::now()));
+    *kept = Some((Instant::now(), plan.clone()));
+    plan
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -384,38 +461,58 @@ pub fn agents(link: &Link) {
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
-        if cfg.codex {
-            all.extend(codex());
-        }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
-        // It reads all accounts together, so one that stayed behind was removed there.
-        let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
-        t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
-        }
-        for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
-            found.own.push(own.len());
-            all.extend(own);
-        }
-        all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
-        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
-        link.send(Msg::Limits(all, found));
+        let (plans, found) = read_limits(&cfg);
+        link.send(Msg::Limits(plans, found));
     });
+}
+/// The work of `limits`, on whatever thread calls it.
+fn read_limits(cfg: &smooth_core::config::Ai) -> (Vec<Plan>, Found) {
+    let f = claude_file();
+    let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+    if cfg.codex {
+        all.extend(codex());
+    }
+    let agy = agy_exe();
+    let agy_plans = if cfg.antigravity { agy.as_ref().map(|exe| antigravity(exe)).unwrap_or_default() } else { vec![] };
+    let agy_found = agy.as_ref().map(|_| agy_plans.len());
+    if cfg.antigravity {
+        all.extend(agy_plans);
+    }
+    let login = opencode_login();
+    let oc_plan = match (&login, cfg.opencode) {
+        (Some((workspace, cookie)), true) => opencode(workspace, cookie),
+        _ => None,
+    };
+    let oc_found = login.as_ref().map(|_| oc_plan.is_some() as usize);
+    if cfg.opencode {
+        all.extend(oc_plan);
+    }
+    let files = t3_files();
+    let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+    // It reads all accounts together, so one that stayed behind was removed there.
+    let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
+    t3.retain(|p| p.seen > newest - 86400);
+    let mut found = Found { t3: files.map(|_| t3.len()), antigravity: agy_found, opencode: oc_found, own: vec![] };
+    if cfg.t3 {
+        all.extend(t3);
+    }
+    for s in &cfg.sources {
+        let own = match s.starts_with("https://") {
+            true => usage::own(&fetched(s), s, os::util::now()),
+            false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
+        };
+        found.own.push(own.len());
+        all.extend(own);
+    }
+    all = usage::merge(all);
+    // Claude and Codex first, accounts of one service together.
+    let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
+    all.sort_by_key(|p| match p.id.as_str() {
+        "claude" => 0,
+        "codex" => 1,
+        _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+    });
+    (all, found)
 }
 /// A page, asked for at most every five minutes.
 fn fetched(url: &str) -> String {

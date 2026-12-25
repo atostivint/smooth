@@ -52,6 +52,7 @@ its file is, or uninstalls it.
 quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
+Antigravity (through its own CLI, `agy usage`) and OpenCode Go are there too, off until you switch them on under *Settings → AI limits*.
 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
@@ -149,11 +150,14 @@ else talks to the network only once you switch it on:
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
+| Antigravity limits | asks the Antigravity CLI (`agy usage --json`), which asks Google; off until switched on |
+| OpenCode Go limits | asks opencode.ai with the session Claude Code Usage Monitor keeps on this computer; off until switched on |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
-people in notifications come from the list of notifications Windows keeps.
+status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. Antigravity and
+OpenCode Go are asked only once you switch them on: Antigravity through its own CLI, OpenCode with the session Claude Code
+Usage Monitor already holds. The pictures of people in notifications come from the list of notifications Windows keeps.
 
 ## Limits from anywhere
 
