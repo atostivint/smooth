@@ -49,8 +49,8 @@ quiet until little is left. A click shows how much of every limit is left, when 
 this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
 (every account you use in it), Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
 
-**Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
+**Agents.** If you let several of them work in T3 Code or OpenCode, the pill can tell you when one is done or has a question
+(in T3 Code also when one waits for your permission), and a click opens that thread or session. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
@@ -137,6 +137,7 @@ else talks to the network only once you switch it on:
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
+| OpenCode agents | reads the sessions OpenCode keeps on this computer, like those of T3 Code; off until switched on |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
