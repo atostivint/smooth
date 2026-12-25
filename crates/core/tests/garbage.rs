@@ -98,6 +98,16 @@ fn plan_limits() {
         ],
         |t| usage::own(t, "file", 0).into_iter().for_each(look),
     );
+    feed(
+        &[
+            r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.97,"reset_time":"2026-12-26T22:32:42Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.88,"reset_time":"2026-12-25T15:55:46Z"}]}]}}}"#,
+            r#"{"product":"go-plus","access":{"startsAt":"2026-11-29T13:58:45.000Z","meters":{"fiveHour":{"resetsAt":"2026-12-25T14:47:05.000Z","limitMicroCents":"4800000000","usedMicroCents":"117518730"},"week":{"limitMicroCents":"12000000000","usedMicroCents":"4818363662"},"month":{"resetsAt":"2026-12-29T13:58:45.000Z","limitMicroCents":"24000000000","usedMicroCents":"17122219477"}}}}"#,
+        ],
+        |t| {
+            usage::antigravity(t, 0).into_iter().for_each(look);
+            usage::opencode(t, 0).into_iter().for_each(look);
+        },
+    );
     feed(&[r#"<toast><visual><image placement="appLogoOverride" hint-crop="circle" src="file:///C%3A/a%C4%85.png"/></visual></toast>"#], |t| drop(smooth_core::toast::face(t)));
     feed(&[r#"<toast activationType="protocol" launch="ms-settings:a&amp;b"><visual/></toast>"#], |t| drop(smooth_core::toast::link(t)));
     feed(

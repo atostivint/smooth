@@ -237,6 +237,11 @@ pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     pub codex: bool,
+    /// Ask the Antigravity CLI what is left of its quotas. Off until switched on: it asks Google.
+    pub antigravity: bool,
+    /// Ask opencode.ai what is left of the OpenCode Go plan. Off until switched on: it uses the
+    /// session another program keeps on this PC.
+    pub opencode: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -331,7 +336,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, antigravity: false, opencode: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {

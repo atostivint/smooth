@@ -347,6 +347,29 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            let counts = |n: usize| format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
+            match st.found.antigravity {
+                Some(n) => {
+                    let sub = match (cfg.ai.antigravity, n) {
+                        (false, _) => tr("Reads your quota through the Antigravity CLI (agy)").to_string(),
+                        (true, 0) => tr("No limits came back. Check that Antigravity is signed in").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("Antigravity", &sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true)
+                }
+                None => drop(l.row("Antigravity", tr("Not on this PC. It needs the Antigravity CLI, agy"), 0.0)),
+            }
+            match st.found.opencode {
+                Some(n) => {
+                    let sub = match (cfg.ai.opencode, n) {
+                        (false, _) => tr("Reads your OpenCode Go plan from opencode.ai").to_string(),
+                        (true, 0) => tr("No limits came back. The opencode.ai session may have expired").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("OpenCode", &sub, cfg.ai.opencode, |c| c.ai.opencode ^= true)
+                }
+                None => drop(l.row("OpenCode", tr("Needs the opencode.ai session that Claude Code Usage Monitor saves"), 0.0)),
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

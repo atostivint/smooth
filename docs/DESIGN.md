@@ -199,10 +199,17 @@ The parser accepts any bytes without panicking.
 
 ## Limits and faces
 
-Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
+Plan limits are mostly read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
 `~/.t3/caches` (only the limits; the rest of those files is left alone), the sessions Codex writes down, what Claude Code hands to its status
 line, and files or addresses in a format of our own. The same account from two sources is one account, with the newer numbers. An
 account T3 Code has not refreshed for a day longer than the others is a leftover and is not shown. Numbers, bars and rings say what is left, unless the settings ask for what is used.
+
+Two sources ask on the user's behalf, and stay off until switched on under *Settings → AI limits*. Antigravity's own CLI,
+`agy usage --json`, prints one group of models per account, each with a weekly and a five-hour bucket that says how much is
+left; the CLI is started without a window from the `limits` thread. OpenCode Go's five-hour, weekly and monthly meters come from
+the opencode.ai console, with the workspace and session cookie Claude Code Usage Monitor keeps in `%APPDATA%\opencode-go\config.json`;
+Smooth never signs in there itself. Both answers are kept for five minutes, so the interface never waits for them and neither
+address is asked more often than that; after a failure a minute passes before trying again.
 
 The agents of T3 Code come from its database, `userdata/statev2.sqlite`. It is opened read-only and only for the length of one query (3 ms on a
 database of 1.2 GB), because T3 Code replaces the file when it tidies up, and only after its write-ahead log has changed. The query asks for
