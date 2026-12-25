@@ -123,7 +123,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                     _ => {
                         let source = list.first().map_or(Source::T3, |a| a.source);
                         let same = list.iter().all(|a| a.source == source);
-                        let name: String = if same { source.name().into() } else { tr("Agents").into() };
+                        let name: String = if same { st.agent_name(source) } else { tr("Agents").into() };
                         (name, st.agent_app(source).map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone())))
                     }
                 }
@@ -530,8 +530,8 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
             f.gap(11.0);
-            f.add(26.0, |ui, r| match st.agent_app(a.source) {
-                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
+            f.add(26.0, |ui, r| match st.agent_icon(a.source) {
+                Some(key) => ui.picture(&IconRef::App(key), r.center(26.0, 26.0)),
                 None => ui.p.icon(g::CODE, r, 16.0, c.dim),
             });
             f.gap(10.0);

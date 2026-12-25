@@ -1281,6 +1281,19 @@ impl App {
             self.pins_were.clone_from(&pins);
         }
         let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        // Which OpenCode desktop is in use: its topmost window tells the program and the app, so
+        // OpenCode Dev shows its blue icon and OpenCode its black one.
+        let seen = list.iter().find(|w| owner.get(&w.hwnd).is_some_and(|id| st.is_opencode(id)) || w.title.starts_with("OpenCode") || is_opencode_exe(&w.exe));
+        if let Some(w) = seen {
+            if !w.exe.is_empty() {
+                st.opencode_exe = Some(w.exe.clone());
+            }
+            let by_id = owner.get(&w.hwnd).filter(|id| st.is_opencode(id)).cloned();
+            let by_exe = st.apps.iter().find(|a| a.name.starts_with("OpenCode") && (a.target.eq_ignore_ascii_case(&w.exe) || a.id.eq_ignore_ascii_case(&w.exe))).map(|a| a.id.clone());
+            if let Some(id) = by_id.or(by_exe) {
+                st.opencode_app = Some(id);
+            }
+        }
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1801,8 +1814,9 @@ impl App {
         }
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
+        let app_name = self.st.agent_name(a.source);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = (a.source.name().into(), app, To::Thread(a.source, a.id));
+            (t.note.app, t.note.aumid, t.to) = (app_name, app, To::Thread(a.source, a.id));
         }
     }
     // New versions.
