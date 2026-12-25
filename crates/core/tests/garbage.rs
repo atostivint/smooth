@@ -104,6 +104,12 @@ fn plan_limits() {
         ],
         |t| drop(usage::codex(t, 0)),
     );
+    feed(
+        &[
+            r#"{"vibe_budget":{"usage_percentage":100.0,"initial_budget":255.0,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","windows":[{"name":"month","amount":255.0,"used":255.0,"usage_percentage":100.0,"resets_at":"2027-01-01T00:00:00Z"}]},"api_budget":{"usage_percentage":1.05,"reset_at":"2027-01-01T00:00:00Z"},"merged":false}"#,
+        ],
+        |t| usage::mistral(t, 0).into_iter().for_each(look),
+    );
 }
 
 #[test]

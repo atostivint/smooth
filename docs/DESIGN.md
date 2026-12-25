@@ -204,6 +204,12 @@ Plan limits are read, never asked for. `core/usage.rs` turns each source into th
 line, and files or addresses in a format of our own. The same account from two sources is one account, with the newer numbers. An
 account T3 Code has not refreshed for a day longer than the others is a leftover and is not shown. Numbers, bars and rings say what is left, unless the settings ask for what is used.
 
+One source asks on the user's behalf, and stays off until switched on under *Settings → AI limits*. Mistral's Vibe and API budgets come
+from `https://api.mistral.ai/v1/billing/budget` with the key Vibe keeps (`MISTRAL_API_KEY`, `~/.vibe/.env`, or Windows Credential
+Manager `MISTRAL_API_KEY@ai.mistral.vibe`), and become two windows — `Vibe` and `API` — of one Mistral account. Its answer is kept
+for five minutes, so the interface never waits for it and the address is not asked more often than that; after a failure a minute
+passes before trying again.
+
 The agents of T3 Code come from its database, `userdata/statev2.sqlite`. It is opened read-only and only for the length of one query (3 ms on a
 database of 1.2 GB), because T3 Code replaces the file when it tidies up, and only after its write-ahead log has changed. The query asks for
 titles and states, never for messages. `core/agents.rs` decides what they mean, by the rules T3 Code applies itself. A database this does not
