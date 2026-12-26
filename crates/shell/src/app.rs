@@ -863,7 +863,7 @@ impl App {
             Msg::Levels(v) => {
                 st.levels = v;
                 for s in self.screens.iter().filter(|s| s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(32));
+                    s.levels(&v, Duration::from_millis(50));
                 }
             }
             Msg::Sound(s) => {

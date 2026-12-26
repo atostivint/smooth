@@ -164,10 +164,10 @@ impl Wave {
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32], time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;
-        let ease = crate::glass::ease(&c)?;
+        let linear = c.CreateLinearEasingFunction()?;
         for (n, v) in BAR.iter().take(self.bars).zip(levels) {
             let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &ease)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &linear)?;
             a.SetDuration(span(time))?;
             self.props.StartAnimation(n, &a)?;
         }

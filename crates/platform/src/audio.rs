@@ -256,10 +256,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     });
     tx
 }
-pub const BANDS: usize = 9;
+pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
 
-/// Listen to what is being played and report how loud each band is, 60 times a second.
+/// Listen to what is being played and report how loud each band is, 30 times a second.
 /// Only the loudness leaves this function; the sound itself is thrown away.
 pub fn listen(post: Post<[f32; BANDS]>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
@@ -297,7 +297,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         let mut quiet = 0;
         let mut last = Instant::now();
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(33));
             let now = Instant::now();
             let dt = now.duration_since(last).as_secs_f32().clamp(0.001, 0.05);
             last = now;
@@ -317,7 +317,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
             let raw = if any { peaks(&ring, at, rate) } else { [0.0; BANDS] };
             let out = meter.step(raw, dt);
             quiet = if out.iter().all(|v| *v < 0.01) { quiet + 1 } else { 0 };
-            if quiet < 8 {
+            if quiet < 4 {
                 post(out);
             }
         }
@@ -326,7 +326,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
 }
 
 /// Upper edge of each band in hertz, spaced so each covers about the same range of notes.
-const EDGES: [f32; BANDS + 1] = [50.0, 92.0, 170.0, 312.0, 574.0, 1055.0, 1940.0, 3567.0, 6558.0, 12000.0];
+const EDGES: [f32; BANDS + 1] = [50.0, 120.0, 280.0, 700.0, 2000.0, 10000.0];
 
 /// Linear amplitude of the strongest frequency in each band, from the last `N` samples.
 fn peaks(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
@@ -340,34 +340,39 @@ fn peaks(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
     })
 }
 
+/// How much each band is lifted so that music's quieter treble still shows.
+const TILT: [f32; BANDS] = [0.0, 4.0, 7.0, 9.0, 10.0];
+
 /// Turns raw band loudness into lively 0–1 bar heights.
-/// Each band is measured against its own recent peak, so quiet music dances as much as loud.
-/// A beat jumps up almost at once and falls quickly, so the bars keep time instead of smearing together.
+/// The bands share one slow-tracking reference, so the spectrum keeps its shape and quiet music
+/// still fills the bars. A beat rises quickly and falls smoothly, so the bars keep time without
+/// flickering from frame to frame.
 struct Meter {
-    peak_db: [f32; BANDS],
+    ref_db: f32,
     out: [f32; BANDS],
 }
 impl Default for Meter {
     fn default() -> Self {
-        Meter { peak_db: [-40.0; BANDS], out: [0.0; BANDS] }
+        Meter { ref_db: -30.0, out: [0.0; BANDS] }
     }
 }
 impl Meter {
     const FLOOR: f32 = -58.0;
-    const SPAN: f32 = 28.0;
+    const SPAN: f32 = 32.0;
     fn step(&mut self, raw: [f32; BANDS], dt: f32) -> [f32; BANDS] {
-        let rise_ref = 1.0 - (-dt / 0.35).exp();
-        let attack = 1.0 - (-dt / 0.012).exp();
-        let release = (-dt / 0.10).exp();
+        let db: [f32; BANDS] = std::array::from_fn(|b| 20.0 * raw[b].max(1e-6).log10() + TILT[b]);
+        let top = db.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if top > self.ref_db {
+            self.ref_db += (top - self.ref_db) * (1.0 - (-dt / 0.25).exp());
+        } else {
+            self.ref_db = (self.ref_db - 3.0 * dt).max(top).max(-70.0);
+        }
+        let base = self.ref_db - Self::SPAN;
+        let attack = 1.0 - (-dt / 0.020).exp();
+        let release = (-dt / 0.13).exp();
         let floor = 10f32.powf(Self::FLOOR / 20.0);
-        for ((raw, peak), out) in raw.iter().zip(self.peak_db.iter_mut()).zip(self.out.iter_mut()) {
-            let db = 20.0 * (*raw).max(1e-6).log10();
-            if db > *peak {
-                *peak += (db - *peak) * rise_ref;
-            } else {
-                *peak = (*peak - 4.0 * dt).max(db).max(-56.0);
-            }
-            let mut target = ((db - (*peak - Self::SPAN)) / Self::SPAN).clamp(0.0, 1.0);
+        for ((out, raw), db) in self.out.iter_mut().zip(raw.iter()).zip(db.iter()) {
+            let mut target = ((*db - base) / Self::SPAN).clamp(0.0, 1.0);
             if *raw < floor {
                 target = 0.0;
             }
@@ -418,7 +423,7 @@ mod tests {
     #[test]
     fn a_tone_lights_up_its_band() {
         // One exact FFT bin in the middle of each band.
-        for bin in [1, 3, 5, 8, 15, 30, 55, 105, 200] {
+        for bin in [2, 4, 10, 28, 100] {
             let band = (0..BANDS).find(|b| {
                 let i = |hz: f32| ((hz * N as f32 / 48000.0).round() as usize).clamp(1, N / 2 - 1);
                 (i(EDGES[*b])..i(EDGES[*b + 1]).max(i(EDGES[*b]) + 1)).contains(&bin)
@@ -439,17 +444,17 @@ mod tests {
         let mut m = Meter::default();
         let mut up = [0.0f32; BANDS];
         let mut down = [0.0f32; BANDS];
-        for frame in 0..60 {
+        for frame in 0..44 {
             let mut raw = [0.0; BANDS];
-            if (0..4).contains(&frame) || (30..34).contains(&frame) {
+            if (0..4).contains(&frame) || (18..22).contains(&frame) {
                 raw[0] = 0.5;
                 raw[4] = 0.25;
             }
-            let v = m.step(raw, 0.016);
-            if frame == 3 || frame == 33 {
+            let v = m.step(raw, 0.033);
+            if frame == 3 || frame == 21 {
                 up = v;
             }
-            if frame == 28 {
+            if frame == 17 {
                 down = v;
             }
         }
@@ -463,16 +468,16 @@ mod tests {
         let mut raw = [0.0; BANDS];
         raw[2] = 0.005;
         let mut v = [0.0; BANDS];
-        for _ in 0..200 {
-            v = m.step(raw, 0.016);
+        for _ in 0..100 {
+            v = m.step(raw, 0.033);
         }
         assert!(v[2] > 0.85, "{v:?}");
-        for _ in 0..40 {
-            v = m.step([0.0; BANDS], 0.016);
+        for _ in 0..30 {
+            v = m.step([0.0; BANDS], 0.033);
         }
         assert!(v.iter().all(|x| *x < 0.02), "{v:?}");
         let mut faint = [0.0; BANDS];
         faint[2] = 0.0005;
-        assert_eq!(m.step(faint, 0.016), [0.0; BANDS]);
+        assert_eq!(m.step(faint, 0.033), [0.0; BANDS]);
     }
 }

@@ -410,7 +410,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, c)) = out.wave {
             let step = r.w / os::audio::BANDS as f32;
             let w = (step * 0.62).round().max(2.0);
-            let heights: [f32; os::audio::BANDS] = [0.42, 0.78, 1.0, 0.58, 0.9, 0.7, 0.5, 0.82, 0.34];
+            let heights: [f32; os::audio::BANDS] = [0.45, 0.8, 1.0, 0.6, 0.3];
             for (i, h) in heights.into_iter().enumerate() {
                 let bh = r.h * h;
                 let x = r.x + (i as f32 * step + (step - w) / 2.0).round();

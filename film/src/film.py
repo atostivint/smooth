@@ -243,7 +243,7 @@ class Bar:
             if v['wave']:
                 x, y, ww, hh = v['wave']['at']
                 c = v['wave']['colour']
-                n = CURVE.shape[1] if CURVE is not None else 9
+                n = CURVE.shape[1] if CURVE is not None else 5
                 step = ww / n
                 bw = max(2.0, round(step * 0.62))
                 for k in range(n):
