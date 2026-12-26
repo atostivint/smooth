@@ -503,7 +503,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 for s in &self.screens {
-                    s.levels(&[0.0; audio::BANDS], Duration::from_millis(250));
+                    s.levels(&audio::Levels::default(), Duration::from_millis(250));
                 }
             }
         }

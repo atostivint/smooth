@@ -598,9 +598,9 @@ impl Page {
         Ok(())
     }
 
-    pub fn levels(&self, v: &[f32], time: Duration) {
+    pub fn levels(&self, v: &smooth_platform::audio::Levels, time: Duration) {
         if let Some(w) = &self.wave {
-            let _ = w.2.set(v, time);
+            let _ = w.2.set(&v.bands, v.pulse, time);
         }
     }
     pub fn has_wave(&self) -> bool {

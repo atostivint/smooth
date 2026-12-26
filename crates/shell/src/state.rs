@@ -360,7 +360,7 @@ pub struct State {
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
-    pub levels: [f32; os::audio::BANDS],
+    pub levels: os::audio::Levels,
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
