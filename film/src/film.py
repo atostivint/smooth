@@ -243,9 +243,10 @@ class Bar:
             if v['wave']:
                 x, y, ww, hh = v['wave']['at']
                 c = v['wave']['colour']
-                step = ww / 5
-                bw = 3.2
-                for k in range(5):
+                n = CURVE.shape[1] if CURVE is not None else 9
+                step = ww / n
+                bw = max(2.0, round(step * 0.62))
+                for k in range(n):
                     hgt = max(bw, hh * clamp(level(t, k) * 1.12))
                     S_.line(
                         m,

@@ -4,7 +4,7 @@ use crate::util::{process_path, take};
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -256,10 +256,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     });
     tx
 }
-pub const BANDS: usize = 5;
+pub const BANDS: usize = 9;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
 
-/// Listen to what is being played and report how loud each band is, about 30 times a second.
+/// Listen to what is being played and report how loud each band is, 60 times a second.
 /// Only the loudness leaves this function; the sound itself is thrown away.
 pub fn listen(post: Post<[f32; BANDS]>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
@@ -293,10 +293,14 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
         c.Start()?;
         let mut ring = vec![0f32; N];
         let mut at = 0;
-        let mut out = [0f32; BANDS];
+        let mut meter = Meter::default();
         let mut quiet = 0;
+        let mut last = Instant::now();
         while LISTENING.load(Relaxed) == me {
-            std::thread::sleep(Duration::from_millis(33));
+            std::thread::sleep(Duration::from_millis(16));
+            let now = Instant::now();
+            let dt = now.duration_since(last).as_secs_f32().clamp(0.001, 0.05);
+            last = now;
             let mut any = false;
             while cap.GetNextPacketSize()? > 0 {
                 let (mut p, mut n, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
@@ -310,13 +314,10 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
                 any |= n > 0 && !silent;
                 cap.ReleaseBuffer(n)?;
             }
-            let now = if any { bands(&ring, at, rate) } else { [0.0; BANDS] };
-            for (o, n) in out.iter_mut().zip(now) {
-                // Up at once, down gently.
-                *o = if n > *o { *o + (n - *o) * 0.65 } else { *o * 0.80 + n * 0.20 };
-            }
+            let raw = if any { peaks(&ring, at, rate) } else { [0.0; BANDS] };
+            let out = meter.step(raw, dt);
             quiet = if out.iter().all(|v| *v < 0.01) { quiet + 1 } else { 0 };
-            if quiet < 4 {
+            if quiet < 8 {
                 post(out);
             }
         }
@@ -324,20 +325,59 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
     }
 }
 
-/// Loudness of five bands, 0–1, from the last `N` samples.
-fn bands(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
+/// Upper edge of each band in hertz, spaced so each covers about the same range of notes.
+const EDGES: [f32; BANDS + 1] = [50.0, 92.0, 170.0, 312.0, 574.0, 1055.0, 1940.0, 3567.0, 6558.0, 12000.0];
+
+/// Linear amplitude of the strongest frequency in each band, from the last `N` samples.
+fn peaks(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
     let mut re: Vec<f32> = (0..N).map(|i| ring[(at + i) % N] * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())).collect();
     let mut im = vec![0f32; N];
     fft(&mut re, &mut im);
-    const EDGES: [f32; BANDS + 1] = [50.0, 160.0, 400.0, 1000.0, 3000.0, 10000.0];
     std::array::from_fn(|b| {
-        let i = |hz: f32| ((hz * N as f32 / rate) as usize).clamp(1, N / 2 - 1);
+        let i = |hz: f32| ((hz * N as f32 / rate).round() as usize).clamp(1, N / 2 - 1);
         let (lo, hi) = (i(EDGES[b]), i(EDGES[b + 1]).max(i(EDGES[b]) + 1));
-        let peak = (lo..hi).map(|k| re[k].hypot(im[k])).fold(0.0, f32::max) / (N as f32 / 4.0);
-        // Music gets quieter towards the treble; lift it so that all bars dance.
-        let db = 20.0 * (peak * (1.0 + b as f32 * 0.9)).max(1e-6).log10();
-        ((db + 52.0) / 46.0).clamp(0.0, 1.0)
+        (lo..hi).map(|k| re[k].hypot(im[k])).fold(0.0, f32::max) / (N as f32 / 4.0)
     })
+}
+
+/// Turns raw band loudness into lively 0–1 bar heights.
+/// Each band is measured against its own recent peak, so quiet music dances as much as loud.
+/// A beat jumps up almost at once and falls quickly, so the bars keep time instead of smearing together.
+struct Meter {
+    peak_db: [f32; BANDS],
+    out: [f32; BANDS],
+}
+impl Default for Meter {
+    fn default() -> Self {
+        Meter { peak_db: [-40.0; BANDS], out: [0.0; BANDS] }
+    }
+}
+impl Meter {
+    const FLOOR: f32 = -58.0;
+    const SPAN: f32 = 28.0;
+    fn step(&mut self, raw: [f32; BANDS], dt: f32) -> [f32; BANDS] {
+        let rise_ref = 1.0 - (-dt / 0.35).exp();
+        let attack = 1.0 - (-dt / 0.012).exp();
+        let release = (-dt / 0.10).exp();
+        let floor = 10f32.powf(Self::FLOOR / 20.0);
+        for ((raw, peak), out) in raw.iter().zip(self.peak_db.iter_mut()).zip(self.out.iter_mut()) {
+            let db = 20.0 * (*raw).max(1e-6).log10();
+            if db > *peak {
+                *peak += (db - *peak) * rise_ref;
+            } else {
+                *peak = (*peak - 4.0 * dt).max(db).max(-56.0);
+            }
+            let mut target = ((db - (*peak - Self::SPAN)) / Self::SPAN).clamp(0.0, 1.0);
+            if *raw < floor {
+                target = 0.0;
+            }
+            *out = if target > *out { *out + (target - *out) * attack } else { *out * release };
+            if *out < 0.002 {
+                *out = 0.0;
+            }
+        }
+        self.out
+    }
 }
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
@@ -377,12 +417,62 @@ mod tests {
     use super::*;
     #[test]
     fn a_tone_lights_up_its_band() {
-        for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {
+        // One exact FFT bin in the middle of each band.
+        for bin in [1, 3, 5, 8, 15, 30, 55, 105, 200] {
+            let band = (0..BANDS).find(|b| {
+                let i = |hz: f32| ((hz * N as f32 / 48000.0).round() as usize).clamp(1, N / 2 - 1);
+                (i(EDGES[*b])..i(EDGES[*b + 1]).max(i(EDGES[*b]) + 1)).contains(&bin)
+            });
+            let band = band.unwrap_or_else(|| panic!("bin {bin} is in no band"));
+            let hz = bin as f32 * 48000.0 / N as f32;
             let ring: Vec<f32> = (0..N).map(|i| (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin() * 0.5).collect();
-            let b = bands(&ring, 0, 48000.0);
-            let top = (0..BANDS).max_by(|x, y| b[*x].total_cmp(&b[*y])).unwrap();
-            assert_eq!(top, band, "{hz} Hz: {b:?}");
+            let p = peaks(&ring, 0, 48000.0);
+            let top = (0..BANDS).max_by(|x, y| p[*x].total_cmp(&p[*y])).unwrap();
+            assert_eq!(top, band, "{hz} Hz: {p:?}");
+            assert!(p[top] > 0.45, "{hz} Hz: {p:?}");
         }
-        assert_eq!(bands(&vec![0.0; N], 0, 48000.0), [0.0; BANDS]);
+        assert_eq!(peaks(&vec![0.0; N], 0, 48000.0), [0.0; BANDS]);
+    }
+
+    #[test]
+    fn beats_bounce_and_fall_between_them() {
+        let mut m = Meter::default();
+        let mut up = [0.0f32; BANDS];
+        let mut down = [0.0f32; BANDS];
+        for frame in 0..60 {
+            let mut raw = [0.0; BANDS];
+            if (0..4).contains(&frame) || (30..34).contains(&frame) {
+                raw[0] = 0.5;
+                raw[4] = 0.25;
+            }
+            let v = m.step(raw, 0.016);
+            if frame == 3 || frame == 33 {
+                up = v;
+            }
+            if frame == 28 {
+                down = v;
+            }
+        }
+        assert!(up[0] > 0.9 && up[4] > 0.9, "{up:?}");
+        assert!(down[0] < 0.05 && down[4] < 0.05, "{down:?}");
+    }
+
+    #[test]
+    fn quiet_music_still_fills_the_bars_and_silence_is_dark() {
+        let mut m = Meter::default();
+        let mut raw = [0.0; BANDS];
+        raw[2] = 0.005;
+        let mut v = [0.0; BANDS];
+        for _ in 0..200 {
+            v = m.step(raw, 0.016);
+        }
+        assert!(v[2] > 0.85, "{v:?}");
+        for _ in 0..40 {
+            v = m.step([0.0; BANDS], 0.016);
+        }
+        assert!(v.iter().all(|x| *x < 0.02), "{v:?}");
+        let mut faint = [0.0; BANDS];
+        faint[2] = 0.0005;
+        assert_eq!(m.step(faint, 0.016), [0.0; BANDS]);
     }
 }

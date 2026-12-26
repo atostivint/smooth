@@ -384,7 +384,7 @@ impl Page {
                         if let Some(w) = self.wave.take() {
                             self.drop_part(&w.2.visual);
                         }
-                        let w = Wave::new(cx.gfx, r, c)?;
+                        let w = Wave::new(cx.gfx, r, c, smooth_platform::audio::BANDS)?;
                         kids.InsertAtTop(&w.visual)?;
                         self.wave = Some((r, c, w));
                     }
@@ -598,7 +598,7 @@ impl Page {
         Ok(())
     }
 
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
+    pub fn levels(&self, v: &[f32], time: Duration) {
         if let Some(w) = &self.wave {
             let _ = w.2.set(v, time);
         }

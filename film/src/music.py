@@ -40,16 +40,30 @@ y[:f] *= np.linspace(0, 1, f)[:, None]
 sf.write('film/audio/music.wav', y, SR, subtype='FLOAT')
 m = y.mean(1)
 hop = SR // 60
+EDGES = [50, 92, 170, 312, 574, 1055, 1940, 3567, 6558, 12000]
+FLOOR = 10 ** (-58 / 20)
+dt = 1 / 60
 L = []
-for lo, hi in ((40, 120), (160, 420), (500, 1300), (1800, 4200), (5200, 11000)):
+for lo, hi in zip(EDGES, EDGES[1:]):
     e = np.abs(sosfiltfilt(butter(3, [lo, hi], 'band', fs=SR, output='sos'), m))
     e = e[: len(e) // hop * hop].reshape(-1, hop).max(1)
+    db = 20 * np.log10(np.maximum(e, 1e-6))
+    peak = -40.0
+    v = 0.0
     o = np.zeros_like(e)
-    v = 0
-    for i, q in enumerate(e):
-        v = max(q, v * 0.86)
+    for i, q in enumerate(db):
+        if q > peak:
+            peak += (q - peak) * (1 - np.exp(-dt / 0.35))
+        else:
+            peak = max(peak - 4 * dt, q, -56.0)
+        target = np.clip((q - (peak - 28)) / 28, 0, 1)
+        if e[i] < FLOOR:
+            target = 0.0
+        v = v + (target - v) * (1 - np.exp(-dt / 0.012)) if target > v else v * np.exp(-dt / 0.1)
+        if v < 0.002:
+            v = 0.0
         o[i] = v
-    L.append(np.clip(o / np.percentile(o[112:], 93), 0, 1) ** 0.8)
+    L.append(o)
 np.save('film/audio/levels.npy', np.stack(L, 1).astype('f4'))
 print(len(L[0]), np.stack(L, 1)[112:900:97].round(2))
 on = lambda t: np.abs(m[int((t - 0.03) * SR) : int((t + 0.06) * SR)])
