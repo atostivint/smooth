@@ -259,9 +259,16 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
 pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
 
+/// The loudness of each band, 0–1, and how strong a fresh bass hit is, 0–1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Levels {
+    pub bands: [f32; BANDS],
+    pub pulse: f32,
+}
+
 /// Listen to what is being played and report how loud each band is, 30 times a second.
 /// Only the loudness leaves this function; the sound itself is thrown away.
-pub fn listen(post: Post<[f32; BANDS]>) {
+pub fn listen(post: Post<Levels>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
         while LISTENING.load(Relaxed) == me {
@@ -276,7 +283,7 @@ pub fn stop_listening() {
 }
 
 const N: usize = 1024;
-fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
+fn capture(me: u32, post: &Post<Levels>) -> Result<()> {
     unsafe {
         let d = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
@@ -316,7 +323,7 @@ fn capture(me: u32, post: &Post<[f32; BANDS]>) -> Result<()> {
             }
             let raw = if any { peaks(&ring, at, rate) } else { [0.0; BANDS] };
             let out = meter.step(raw, dt);
-            quiet = if out.iter().all(|v| *v < 0.01) { quiet + 1 } else { 0 };
+            quiet = if out.bands.iter().all(|v| *v < 0.01) { quiet + 1 } else { 0 };
             if quiet < 4 {
                 post(out);
             }
@@ -340,48 +347,59 @@ fn peaks(ring: &[f32], at: usize, rate: f32) -> [f32; BANDS] {
     })
 }
 
-/// How much each band is lifted so that music's quieter treble still shows.
-const TILT: [f32; BANDS] = [0.0, 4.0, 7.0, 9.0, 10.0];
+/// A small lift per band so that the quieter treble still shows once each band has its own gain.
+const TILT: [f32; BANDS] = [0.0, 2.0, 4.0, 5.0, 6.0];
 
-/// Turns raw band loudness into lively 0–1 bar heights.
-/// The bands share one slow-tracking reference, so the spectrum keeps its shape and quiet music
-/// still fills the bars. A beat rises quickly and falls smoothly, so the bars keep time without
-/// flickering from frame to frame.
+/// Turns raw band loudness into lively 0–1 bar heights and a beat pulse.
+/// Every band follows its own recent peak, so each bar uses its full height whatever the music's
+/// balance. A hit rises at once and falls quickly, keeping its time without frame-to-frame jitter.
 struct Meter {
-    ref_db: f32,
+    peak_db: [f32; BANDS],
     out: [f32; BANDS],
+    low_slow: f32,
+    pulse: f32,
 }
 impl Default for Meter {
     fn default() -> Self {
-        Meter { ref_db: -30.0, out: [0.0; BANDS] }
+        Meter { peak_db: [-40.0; BANDS], out: [0.0; BANDS], low_slow: 0.0, pulse: 0.0 }
     }
 }
 impl Meter {
     const FLOOR: f32 = -58.0;
-    const SPAN: f32 = 32.0;
-    fn step(&mut self, raw: [f32; BANDS], dt: f32) -> [f32; BANDS] {
-        let db: [f32; BANDS] = std::array::from_fn(|b| 20.0 * raw[b].max(1e-6).log10() + TILT[b]);
-        let top = db.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        if top > self.ref_db {
-            self.ref_db += (top - self.ref_db) * (1.0 - (-dt / 0.25).exp());
-        } else {
-            self.ref_db = (self.ref_db - 3.0 * dt).max(top).max(-70.0);
-        }
-        let base = self.ref_db - Self::SPAN;
-        let attack = 1.0 - (-dt / 0.020).exp();
-        let release = (-dt / 0.13).exp();
+    const SPAN: f32 = 28.0;
+    fn step(&mut self, raw: [f32; BANDS], dt: f32) -> Levels {
+        let rise_ref = 1.0 - (-dt / 0.30).exp();
+        let attack = 1.0 - (-dt / 0.010).exp();
+        let release = (-dt / 0.095).exp();
         let floor = 10f32.powf(Self::FLOOR / 20.0);
-        for ((out, raw), db) in self.out.iter_mut().zip(raw.iter()).zip(db.iter()) {
-            let mut target = ((*db - base) / Self::SPAN).clamp(0.0, 1.0);
-            if *raw < floor {
+        let mut low_target = 0.0;
+        for (b, ((&raw, peak), out)) in raw.iter().zip(self.peak_db.iter_mut()).zip(self.out.iter_mut()).enumerate() {
+            let db = 20.0 * raw.max(1e-6).log10() + TILT[b];
+            if db > *peak {
+                *peak += (db - *peak) * rise_ref;
+            } else {
+                *peak = (*peak - 3.0 * dt).max(db).max(-60.0);
+            }
+            let mut target = ((db - (*peak - Self::SPAN)) / Self::SPAN).clamp(0.0, 1.0);
+            if raw < floor {
                 target = 0.0;
+            }
+            if b == 0 {
+                low_target = target;
             }
             *out = if target > *out { *out + (target - *out) * attack } else { *out * release };
             if *out < 0.002 {
                 *out = 0.0;
             }
         }
-        self.out
+        // A fresh bass hit makes the whole wave bounce; a held note fades back to rest.
+        self.low_slow += (low_target - self.low_slow) * (1.0 - (-dt / 0.35).exp());
+        let hit = ((low_target - self.low_slow) * 2.4).clamp(0.0, 1.0);
+        self.pulse = hit.max(self.pulse * (-dt / 0.11).exp());
+        if self.pulse < 0.002 {
+            self.pulse = 0.0;
+        }
+        Levels { bands: self.out, pulse: self.pulse }
     }
 }
 fn fft(re: &mut [f32], im: &mut [f32]) {
@@ -442,8 +460,8 @@ mod tests {
     #[test]
     fn beats_bounce_and_fall_between_them() {
         let mut m = Meter::default();
-        let mut up = [0.0f32; BANDS];
-        let mut down = [0.0f32; BANDS];
+        let mut up = Levels::default();
+        let mut down = Levels::default();
         for frame in 0..44 {
             let mut raw = [0.0; BANDS];
             if (0..4).contains(&frame) || (18..22).contains(&frame) {
@@ -458,8 +476,33 @@ mod tests {
                 down = v;
             }
         }
-        assert!(up[0] > 0.9 && up[4] > 0.9, "{up:?}");
-        assert!(down[0] < 0.05 && down[4] < 0.05, "{down:?}");
+        assert!(up.bands[0] > 0.9 && up.bands[4] > 0.9 && up.pulse > 0.9, "{up:?}");
+        assert!(down.bands[0] < 0.05 && down.bands[4] < 0.05 && down.pulse < 0.05, "{down:?}");
+    }
+
+    #[test]
+    fn bass_hits_make_the_wave_bounce_and_held_notes_rest() {
+        let mut m = Meter::default();
+        let mut raw = [0.0; BANDS];
+        raw[0] = 0.5;
+        let mut hit = Levels::default();
+        for frame in 0..3 {
+            let v = m.step(raw, 0.033);
+            if frame == 2 {
+                hit = v;
+            }
+        }
+        assert!(hit.bands[0] > 0.9 && hit.pulse > 0.9, "{hit:?}");
+        let mut late = Levels::default();
+        for _ in 0..80 {
+            late = m.step(raw, 0.033);
+        }
+        assert!(late.bands[0] > 0.9 && late.pulse < 0.05, "{late:?}");
+        let mut dark = Levels::default();
+        for _ in 0..30 {
+            dark = m.step([0.0; BANDS], 0.033);
+        }
+        assert!(dark.bands.iter().all(|x| *x < 0.01) && dark.pulse < 0.01, "{dark:?}");
     }
 
     #[test]
@@ -467,17 +510,17 @@ mod tests {
         let mut m = Meter::default();
         let mut raw = [0.0; BANDS];
         raw[2] = 0.005;
-        let mut v = [0.0; BANDS];
+        let mut v = Levels::default();
         for _ in 0..100 {
             v = m.step(raw, 0.033);
         }
-        assert!(v[2] > 0.85, "{v:?}");
+        assert!(v.bands[2] > 0.85, "{v:?}");
         for _ in 0..30 {
             v = m.step([0.0; BANDS], 0.033);
         }
-        assert!(v.iter().all(|x| *x < 0.02), "{v:?}");
+        assert!(v.bands.iter().all(|x| *x < 0.02), "{v:?}");
         let mut faint = [0.0; BANDS];
         faint[2] = 0.0005;
-        assert_eq!(m.step(faint, 0.033), [0.0; BANDS]);
+        assert_eq!(m.step(faint, 0.033), Levels::default());
     }
 }
