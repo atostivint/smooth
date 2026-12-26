@@ -304,10 +304,10 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-            l.section("T3 Code");
+            l.section("T3 Code · OpenCode");
             l.pick(
                 tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
+                if st.found.t3.is_some() || st.opencode_ready { tr("The pill tells, a click opens the thread") } else { tr("T3 Code and OpenCode are not on this computer") },
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
             l.section(tr("From other programs"));
@@ -369,6 +369,40 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            let counts = |n: usize| format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits", ["konto z limitami", "konta z limitami", "kont z limitami"]));
+            match st.found.antigravity {
+                Some(n) => {
+                    let sub = match (cfg.ai.antigravity, n) {
+                        (false, _) => tr("Reads your quota through the Antigravity CLI (agy)").to_string(),
+                        (true, 0) => tr("No limits came back. Check that Antigravity is signed in").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("Antigravity", &sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true)
+                }
+                None => drop(l.row("Antigravity", tr("Not on this PC. It needs the Antigravity CLI, agy"), 0.0)),
+            }
+            match st.found.opencode {
+                Some(n) => {
+                    let sub = match (cfg.ai.opencode, n) {
+                        (false, _) => tr("Reads your OpenCode Go plan from opencode.ai").to_string(),
+                        (true, 0) => tr("No limits came back. The opencode.ai session may have expired").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("OpenCode", &sub, cfg.ai.opencode, |c| c.ai.opencode ^= true)
+                }
+                None => drop(l.row("OpenCode", tr("Needs the opencode.ai session that Claude Code Usage Monitor saves"), 0.0)),
+            }
+            match st.found.mistral {
+                Some(n) => {
+                    let sub = match (cfg.ai.mistral, n) {
+                        (false, _) => tr("Reads your Vibe and API budgets from Mistral").to_string(),
+                        (true, 0) => tr("No limits came back. Check that Vibe is signed in").to_string(),
+                        (true, n) => counts(n),
+                    };
+                    l.toggle("Mistral", &sub, cfg.ai.mistral, |c| c.ai.mistral ^= true)
+                }
+                None => drop(l.row("Mistral", tr("Not on this PC. It needs a Mistral Vibe login or MISTRAL_API_KEY"), 0.0)),
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

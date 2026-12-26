@@ -98,6 +98,18 @@ fn plan_limits() {
         ],
         |t| usage::own(t, "file", 0).into_iter().for_each(look),
     );
+    feed(
+        &[
+            r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.97,"reset_time":"2026-12-26T22:32:42Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.88,"reset_time":"2026-12-25T15:55:46Z"}]}]}}}"#,
+            r#"{"product":"go-plus","access":{"startsAt":"2026-11-29T13:58:45.000Z","meters":{"fiveHour":{"resetsAt":"2026-12-25T14:47:05.000Z","limitMicroCents":"4800000000","usedMicroCents":"117518730"},"week":{"limitMicroCents":"12000000000","usedMicroCents":"4818363662"},"month":{"resetsAt":"2026-12-29T13:58:45.000Z","limitMicroCents":"24000000000","usedMicroCents":"17122219477"}}}}"#,
+            r#"{"vibe_budget":{"usage_percentage":100.0,"initial_budget":255.0,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","windows":[{"name":"month","amount":255.0,"used":255.0,"usage_percentage":100.0,"resets_at":"2027-01-01T00:00:00Z"}]},"api_budget":{"usage_percentage":1.05,"reset_at":"2027-01-01T00:00:00Z"},"merged":false}"#,
+        ],
+        |t| {
+            usage::antigravity(t, 0).into_iter().for_each(look);
+            usage::opencode(t, 0).into_iter().for_each(look);
+            usage::mistral(t, 0).into_iter().for_each(look);
+        },
+    );
     feed(&[r#"<toast><visual><image placement="appLogoOverride" hint-crop="circle" src="file:///C%3A/a%C4%85.png"/></visual></toast>"#], |t| drop(smooth_core::toast::face(t)));
     feed(&[r#"<toast activationType="protocol" launch="ms-settings:a&amp;b"><visual/></toast>"#], |t| drop(smooth_core::toast::link(t)));
     feed(

@@ -200,15 +200,36 @@ The parser accepts any bytes without panicking.
 
 ## Limits and faces
 
-Plan limits are read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
+Plan limits are mostly read, never asked for. `core/usage.rs` turns each source into the same accounts: the files T3 Code refreshes in
 `~/.t3/caches` (only the limits; the rest of those files is left alone), the sessions Codex writes down, what Claude Code hands to its status
 line, and files or addresses in a format of our own. The same account from two sources is one account, with the newer numbers. An
 account T3 Code has not refreshed for a day longer than the others is a leftover and is not shown. Numbers, bars and rings say what is left, unless the settings ask for what is used.
+
+Three sources ask on the user's behalf, and stay off until switched on under *Settings → AI limits*. Antigravity's own CLI,
+`agy usage --json`, prints one group of models per account, each with a weekly and a five-hour bucket that says how much is
+left; the CLI is started without a window from the `limits` thread. OpenCode Go's five-hour, weekly and monthly meters come from
+the opencode.ai console, with the workspace and session cookie Claude Code Usage Monitor keeps in `%APPDATA%\opencode-go\config.json`;
+Smooth never signs in there itself. Mistral's Vibe and API budgets come from `https://api.mistral.ai/v1/billing/budget` with the key
+Vibe keeps (`MISTRAL_API_KEY`, `~/.vibe/.env`, or Windows Credential Manager `MISTRAL_API_KEY@ai.mistral.vibe`), and become two
+windows — `Vibe` and `API` — of one Mistral account. Their answers are kept for five minutes, so the interface never waits for them
+and no address is asked more often than that; after a failure a minute passes before trying again.
 
 The agents of T3 Code come from its database, `userdata/statev2.sqlite`. It is opened read-only and only for the length of one query (3 ms on a
 database of 1.2 GB), because T3 Code replaces the file when it tidies up, and only after its write-ahead log has changed. The query asks for
 titles and states, never for messages. `core/agents.rs` decides what they mean, by the rules T3 Code applies itself. A database this does not
 understand is the same as none.
+
+OpenCode's sessions come from `~/.local/share/opencode/opencode.db` in the same way: only sessions touched in the last two days that are not
+archived, their title, folder, parent and state columns — never their messages. A session is at work while `time_busy` is newer than
+`time_idle`, or while it holds an execution claim or a waiting doorbell; otherwise `idle_outcome` says whether it finished or failed.
+A `question` tool still running is a question waiting for the user. Pending permissions live only in OpenCode's memory, so those sessions
+show as working. Databases from before OpenCode 2 have only the `session` and `message` tables; there the last message says whether
+the session is at work, finished, failed or was interrupted.
+
+A click hands `opencode://session/<id>` to the OpenCode that is already open — its own program, not the shared `opencode://` URL
+registration, which OpenCode Dev and stable both claim — so the existing window comes forward instead of a second one opening. If
+none is open, the installed one starts. OpenCode Dev (blue) and OpenCode (black) are separate apps, so the icon and name follow the
+client whose window was seen last.
 
 Windows gives other programs the words of a notification but not its picture. That is in the original text, which Windows keeps in
 `wpndatabase.db`; it is opened read-only, with the SQLite that comes with Windows, and only when there is a new notification. If that ever stops working, the icon of the app

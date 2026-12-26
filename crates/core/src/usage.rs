@@ -249,6 +249,112 @@ pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     list.iter().filter_map(plan).collect()
 }
 
+/// The stable part of an id: what comes before the window in `gemini-weekly`.
+fn base(id: &str) -> String {
+    let mut out = String::new();
+    let lower = id.to_ascii_lowercase();
+    let cut = ["-weekly", "-5h", "-daily", "-monthly", "-session"].iter().find_map(|s| lower.strip_suffix(s)).unwrap_or(&lower);
+    for c in cut.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// What the Antigravity CLI reports (`agy usage --json`): one account for each group of models,
+/// because each group has limits of its own. The buckets say how much is left, the rest is used.
+pub fn antigravity(json: &str, seen: i64) -> Vec<Plan> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let Some(groups) = v.pointer("/command/data/groups").or_else(|| v.get("groups")).and_then(Value::as_array) else { return vec![] };
+    let mut out = vec![];
+    for (i, g) in groups.iter().enumerate() {
+        let windows: Vec<Window> = g
+            .get("buckets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                let left = num(b, &["remaining_fraction", "remainingFraction"])?;
+                let long = match b.get("window").and_then(Value::as_str).unwrap_or_default() {
+                    "weekly" => 7 * DAY,
+                    "5h" => 5 * 3600,
+                    _ => length(num(b, &["window_minutes", "windowDurationMins"])),
+                };
+                if long <= 0 {
+                    return None;
+                }
+                Some(Window {
+                    label: String::new(),
+                    used: ((1.0 - left) * 100.0).clamp(0.0, 100.0) as f32,
+                    resets_at: b.get("reset_time").or_else(|| b.get("resetTime")).and_then(moment).unwrap_or(0),
+                    length: long,
+                })
+            })
+            .collect();
+        if windows.is_empty() {
+            continue;
+        }
+        let group = g.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+        let stem = g.get("buckets").and_then(Value::as_array).and_then(|a| a.first()).and_then(|b| b.get("id")).and_then(Value::as_str).map(base).filter(|s| !s.is_empty());
+        let stem = stem.unwrap_or_else(|| base(group));
+        let maker = "Antigravity".to_string();
+        out.push(Plan {
+            id: format!("antigravity:{}", if stem.is_empty() { i.to_string() } else { stem }),
+            name: if group.is_empty() { maker.clone() } else { format!("{maker} · {group}") },
+            maker,
+            windows,
+            seen,
+            spare: 0,
+        });
+    }
+    out
+}
+
+/// The OpenCode Go plan as the console of opencode.ai reports it: the meters count in millionths
+/// of a cent. The five-hour and weekly meters run between two known moments; the monthly one only
+/// says when it resets, so it is as long as the term it belongs to.
+pub fn opencode(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let access = v.get("access")?;
+    let meters = access.get("meters")?;
+    let meter = |name: &str, long: i64| {
+        let m = meters.get(name)?;
+        let (used, of) = (num(m, &["usedMicroCents"])?, num(m, &["limitMicroCents"])?);
+        (of > 0.0).then(|| Window { label: String::new(), used: (used / of * 100.0).clamp(0.0, 100.0) as f32, resets_at: m.get("resetsAt").and_then(moment).unwrap_or(0), length: long })
+    };
+    let resets = meters.get("month").and_then(|m| m.get("resetsAt")).and_then(moment);
+    let month = match (resets, access.get("startsAt").and_then(moment)) {
+        (Some(end), Some(start)) if end > start => end - start,
+        _ => 30 * DAY,
+    };
+    let windows: Vec<Window> = [meter("fiveHour", 5 * 3600), meter("week", 7 * DAY), meter("month", month)].into_iter().flatten().collect();
+    if windows.is_empty() {
+        return None;
+    }
+    let name = match v.get("product").and_then(Value::as_str) {
+        Some("go-plus") => "OpenCode Go Plus",
+        _ => "OpenCode Go",
+    };
+    Some(Plan { id: "opencode-go".into(), name: name.into(), maker: "OpenCode".into(), windows, seen, spare: 0 })
+}
+
+/// The Mistral budgets as api.mistral.ai reports them: the monthly Vibe allowance and the API
+/// budget, each saying what share of it is used. They become two windows of one Mistral account.
+pub fn mistral(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let budget = |key: &str, label: &str| {
+        let b = v.get(key).filter(|b| b.is_object())?;
+        let used = num(b, &["usage_percentage"]).or_else(|| b.pointer("/windows/0/usage_percentage").and_then(|x| x.as_f64()))?;
+        let resets_at = b.get("reset_at").and_then(moment).or_else(|| b.pointer("/windows/0/resets_at").and_then(moment)).unwrap_or(0);
+        Some(Window { label: label.into(), used: used.clamp(0.0, 100.0) as f32, resets_at, length: 30 * DAY })
+    };
+    let windows: Vec<Window> = [budget("vibe_budget", "Vibe"), budget("api_budget", "API")].into_iter().flatten().collect();
+    (!windows.is_empty()).then(|| Plan { id: "mistral".into(), name: "Mistral".into(), maker: "Mistral".into(), windows, seen, spare: 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +394,81 @@ mod tests {
         assert_eq!(own(r#"{"accounts":[{"name":"A","windows":[{"used":300}]}]}"#, "f", 0)[0].windows[0].used, 100.0);
         assert_eq!(own(T3, "f", 0)[0].id, "cursor_work");
         assert!(own("{", "f", 0).is_empty() && own("{}", "f", 0).is_empty());
+    }
+    const AGY: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"…","command":{"name":"usage","data":{"description":"…","groups":[
+        {"name":"Gemini Models","description":"Models within this group: …","buckets":[
+            {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.97,"reset_time":"1970-01-12T00:00:00Z"},
+            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.88,"reset_time":"1970-01-01T05:00:00Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+            {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+    #[test]
+    fn reads_antigravity() {
+        let p = antigravity(AGY, 5);
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].id.as_str(), p[0].name.as_str(), p[0].maker.as_str(), p[0].seen), ("antigravity:gemini", "Antigravity · Gemini Models", "Antigravity", 5));
+        assert_eq!(p[0].windows.len(), 2);
+        assert_eq!((p[0].windows[0].resets_at, p[0].windows[0].length, p[0].windows[0].label.as_str()), (11 * DAY, 7 * DAY, ""));
+        assert!((p[0].windows[0].used - 3.0).abs() < 0.001 && (p[0].windows[1].used - 12.0).abs() < 0.001);
+        assert_eq!((p[0].windows[1].resets_at, p[0].windows[1].length), (5 * 3600, 5 * 3600));
+        assert_eq!(p[0].main(Number::Fullest, 0).unwrap().length, 5 * 3600);
+        assert_eq!((p[0].main(Number::Session, 0).unwrap().length, p[0].main(Number::Week, 0).unwrap().length), (5 * 3600, 7 * DAY));
+        assert_eq!((p[1].id.as_str(), p[1].name.as_str(), p[1].windows.len(), p[1].windows[0].used, p[1].windows[0].resets_at), ("antigravity:3p", "Antigravity · Claude and GPT models", 2, 0.0, 0));
+        let bare = AGY.replace("Gemini Models", "");
+        assert_eq!(antigravity(&bare, 0)[0].name, "Antigravity");
+        for bad in [
+            "",
+            "[]",
+            "{}",
+            r#"{"status":"ERROR"}"#,
+            r#"{"command":{"data":{"groups":[{"name":"x","buckets":[]}]}}}"#,
+            r#"{"command":{"data":{"groups":[{"name":"x","buckets":[{"window":"weekly"}]}]}}}"#,
+        ] {
+            assert!(antigravity(bad, 0).is_empty(), "{bad}");
+        }
+    }
+    const OPENCODE: &str = r#"{"subscriberUserId":"acc_1","product":"go-plus","renewalProduct":"go-plus","billingMonths":1,"termEndsAt":"2026-12-29T13:58:45.000Z","paymentMethodKind":"link","access":{"startsAt":"2026-11-29T13:58:45.000Z","endsAt":"2026-12-29T13:58:45.000Z","meters":{
+        "fiveHour":{"startsAt":"2026-12-25T09:47:05.000Z","resetsAt":"2026-12-25T14:47:05.000Z","limitMicroCents":"4800000000","usedMicroCents":"117518730"},
+        "week":{"startsAt":"2026-12-21T00:00:00.000Z","resetsAt":"2026-12-28T00:00:00.000Z","limitMicroCents":"12000000000","usedMicroCents":"4818363662"},
+        "month":{"resetsAt":"2026-12-29T13:58:45.000Z","limitMicroCents":"24000000000","usedMicroCents":"17122219477"}}}}"#;
+    #[test]
+    fn reads_opencode() {
+        let p = opencode(OPENCODE, 7).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen, p.spare), ("opencode-go", "OpenCode Go Plus", "OpenCode", 7, 0));
+        assert_eq!(p.windows.iter().map(|w| w.length).collect::<Vec<_>>(), [5 * 3600, 7 * DAY, 30 * DAY]);
+        for (w, used) in p.windows.iter().zip([2.4483, 40.1530, 71.3426]) {
+            assert!((w.used - used).abs() < 0.001, "{} vs {used}", w.used);
+            assert!(w.label.is_empty());
+        }
+        let at = |d: i64, h: i64, m: i64, s: i64| d * DAY + h * 3600 + m * 60 + s;
+        let (d25, d28, d29) = (Date::new(2026, 12, 25).days(), Date::new(2026, 12, 28).days(), Date::new(2026, 12, 29).days());
+        assert_eq!([p.windows[0].resets_at, p.windows[1].resets_at, p.windows[2].resets_at], [at(d25, 14, 47, 5), at(d28, 0, 0, 0), at(d29, 13, 58, 45)]);
+        assert_eq!((p.main(Number::Fullest, 0).unwrap().length, p.main(Number::Session, 0).unwrap().length, p.main(Number::Week, 0).unwrap().length), (30 * DAY, 5 * 3600, 7 * DAY));
+        assert_eq!(opencode(&OPENCODE.replace("go-plus", "go"), 0).unwrap().name, "OpenCode Go");
+        assert_eq!(opencode(&OPENCODE.replace("17122219477", "99999999999"), 0).unwrap().windows[2].used, 100.0);
+        for bad in ["", "{}", r#"{"access":{}}"#, r#"{"access":{"meters":{}}}"#, r#"{"access":{"meters":{"week":{"limitMicroCents":"0","usedMicroCents":"5"}}}}"#] {
+            assert_eq!(opencode(bad, 0), None, "{bad}");
+        }
+    }
+    const MISTRAL: &str = r#"{"vibe_budget":{"usage_percentage":100.0,"initial_budget":255.0,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"month","counts_for":"customer","amount":255.0,"used":255.0,"usage_percentage":100.0,"included":true,"resets_at":"2027-01-01T00:00:00Z"}]},"api_budget":{"usage_percentage":1.0478217466666666,"initial_budget":25.5,"included":true,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z","payg_enabled":false,"windows":[{"name":"month","counts_for":"customer","amount":25.5,"used":0.2671945454,"usage_percentage":1.0478217466666666,"included":true,"resets_at":"2027-01-01T00:00:00Z"}]},"merged":false,"usage_percentage":1.0478217466666666,"initial_budget":25.5,"currency":"EUR","reset_at":"2027-01-01T00:00:00Z"}"#;
+    #[test]
+    fn reads_mistral() {
+        let p = mistral(MISTRAL, 9).unwrap();
+        assert_eq!((p.id.as_str(), p.name.as_str(), p.maker.as_str(), p.seen, p.spare), ("mistral", "Mistral", "Mistral", 9, 0));
+        assert_eq!(p.windows.len(), 2);
+        assert_eq!((p.windows[0].label.as_str(), p.windows[1].label.as_str()), ("Vibe", "API"));
+        assert_eq!(p.windows[0].used, 100.0);
+        assert!((p.windows[1].used - 1.0478).abs() < 0.001);
+        let jan1 = Date::new(2027, 1, 1).days() * DAY;
+        assert_eq!([p.windows[0].resets_at, p.windows[1].resets_at], [jan1, jan1]);
+        assert_eq!(p.windows.iter().map(|w| w.length).collect::<Vec<_>>(), [30 * DAY, 30 * DAY]);
+        assert_eq!((p.main(Number::Fullest, 0).unwrap().label.as_str(), p.main(Number::Session, 0).unwrap().label.as_str(), p.main(Number::Week, 0).unwrap().label.as_str()), ("Vibe", "Vibe", "Vibe"));
+        assert_eq!(mistral(r#"{"vibe_budget":{"usage_percentage":42.5,"reset_at":"2027-01-01T00:00:00Z"}}"#, 0).unwrap().windows.len(), 1);
+        let p = mistral(r#"{"api_budget":{"windows":[{"usage_percentage":7.5,"resets_at":"2027-01-01T00:00:00Z"}]}}"#, 0).unwrap();
+        assert_eq!((p.windows[0].label.as_str(), p.windows[0].used), ("API", 7.5));
+        for bad in ["", "{}", r#"{"vibe_budget":null,"api_budget":null}"#, r#"{"merged":true,"usage_percentage":5}"#] {
+            assert_eq!(mistral(bad, 0), None, "{bad}");
+        }
     }
     #[test]
     fn knows_moments() {

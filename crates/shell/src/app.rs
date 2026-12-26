@@ -9,7 +9,7 @@ use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Source};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
@@ -32,6 +32,9 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// When a program last wrote its database: the size and time of its newest file.
+type AgentStamp = Option<(u64, std::time::SystemTime)>;
 
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,8 +163,8 @@ pub struct App {
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
-    /// When T3 Code last wrote something.
-    agents_at: Option<(u64, std::time::SystemTime)>,
+    /// When T3 Code and OpenCode last wrote something.
+    agents_at: Option<(AgentStamp, AgentStamp)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -244,6 +247,7 @@ impl App {
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
+        st.opencode_ready = os::opencode::root().is_some();
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -630,9 +634,11 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
-                if now != self.agents_at {
-                    self.agents_at = now;
+                let t3 = os::agents::root().and_then(|r| os::agents::stamp(&r));
+                let opencode = os::opencode::root().and_then(|r| os::opencode::stamp(&r));
+                let now = (t3, opencode);
+                if self.agents_at.as_ref() != Some(&now) {
+                    self.agents_at = Some(now);
                     jobs::agents(&self.link);
                 }
                 self.after(Tick::Agents, 2000);
@@ -1284,6 +1290,19 @@ impl App {
             self.pins_were.clone_from(&pins);
         }
         let tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &pairs, &st.cfg.bar.hidden_apps);
+        // Which OpenCode desktop is in use: its topmost window tells the program and the app, so
+        // OpenCode Dev shows its blue icon and OpenCode its black one.
+        let seen = list.iter().find(|w| owner.get(&w.hwnd).is_some_and(|id| st.is_opencode(id)) || w.title.starts_with("OpenCode") || is_opencode_exe(&w.exe));
+        if let Some(w) = seen {
+            if !w.exe.is_empty() {
+                st.opencode_exe = Some(w.exe.clone());
+            }
+            let by_id = owner.get(&w.hwnd).filter(|id| st.is_opencode(id)).cloned();
+            let by_exe = st.apps.iter().find(|a| a.name.starts_with("OpenCode") && (a.target.eq_ignore_ascii_case(&w.exe) || a.id.eq_ignore_ascii_case(&w.exe))).map(|a| a.id.clone());
+            if let Some(id) = by_id.or(by_exe) {
+                st.opencode_app = Some(id);
+            }
+        }
         for id in owner.values() {
             if id.contains(":\\") && !st.apps.iter().any(|a| a.id == *id) && !st.names.contains_key(id) {
                 st.names.insert(id.clone(), util::file_stem(id));
@@ -1668,8 +1687,9 @@ impl App {
         if again || self.told_by_shot(&n.aumid) {
             return;
         }
-        // The agents of T3 Code are told about by `agents`, which knows the thread.
-        if self.st.cfg.alerts.agents != Agents::Off && self.st.t3().is_some_and(|a| a.id == self.st.sender(&n)) {
+        // The agents of T3 Code and OpenCode are told about by `agents`, which knows the thread.
+        let sender = self.st.sender(&n);
+        if self.st.cfg.alerts.agents != Agents::Off && (self.st.t3().is_some_and(|a| a.id == sender) || self.st.is_opencode(&sender)) {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
@@ -1804,7 +1824,7 @@ impl App {
             }
         }
     }
-    /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
+    /// Agents have moved on. What matters most is told, unless the user is looking at their program anyway.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
         self.dirty |= topic::APPS | topic::PILL;
@@ -1812,15 +1832,19 @@ impl App {
         let mut news = smooth_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
-        let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
+        let app = self.st.agent_app(a.source).map_or(String::new(), |a| a.id.clone());
+        let looking = match a.source {
+            Source::T3 => !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app),
+            Source::OpenCode => self.st.owner.get(&self.st.active).is_some_and(|id| self.st.is_opencode(id)),
+        };
         if looking || self.quiet() {
             return;
         }
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
+        let app_name = self.st.agent_name(a.source);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+            (t.note.app, t.note.aumid, t.to) = (app_name, app, To::Thread(a.source, a.id));
         }
     }
     // New versions.

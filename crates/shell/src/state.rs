@@ -1,6 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Source};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::Date;
@@ -180,8 +180,8 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
-    /// Show a thread of T3 Code.
-    Agent(String),
+    /// Show a thread of T3 Code, or a session of OpenCode.
+    Agent(Source, String),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -266,8 +266,8 @@ pub struct Toast {
 pub enum To {
     /// Whoever sent it.
     Sender,
-    /// A thread of T3 Code.
-    Thread(String),
+    /// A thread of T3 Code, or a session of OpenCode.
+    Thread(Source, String),
     Update,
 }
 
@@ -420,7 +420,17 @@ pub struct State {
     /// The main one of the screens with a bar.
     pub main: isize,
     pub claude_ready: bool,
+    pub opencode_ready: bool,
+    /// The OpenCode app whose window was seen last, and its program.
+    pub opencode_app: Option<String>,
+    pub opencode_exe: Option<String>,
     pub autostart: bool,
+}
+
+/// Whether a program is an OpenCode desktop app: stable, dev, beta, or a build of one's own.
+pub fn is_opencode_exe(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    matches!(name.as_str(), "opencode-desktop.exe" | "opencode.exe" | "opencode-desktop")
 }
 
 impl State {
@@ -500,6 +510,9 @@ impl State {
             monitor: 0,
             main: 0,
             claude_ready: false,
+            opencode_ready: false,
+            opencode_app: None,
+            opencode_exe: None,
             autostart: false,
         }
     }
@@ -609,6 +622,37 @@ impl State {
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
     }
+    /// The OpenCode desktop app in use: the one whose window was seen last, else whichever is
+    /// installed. OpenCode Dev (blue) and OpenCode (black) are separate apps with their own icons.
+    pub fn opencode(&self) -> Option<&os::apps::App> {
+        let current = self.opencode_app.as_deref();
+        self.apps.iter().filter(|a| a.name.starts_with("OpenCode")).find(|a| Some(a.id.as_str()) == current).or_else(|| self.apps.iter().find(|a| a.name.starts_with("OpenCode")))
+    }
+    /// Whether this app is OpenCode: the desktop and its dev builds have names of their own.
+    pub fn is_opencode(&self, id: &str) -> bool {
+        self.app(id).is_some_and(|a| a.name.starts_with("OpenCode"))
+    }
+    /// The program an agent belongs to, if it is installed.
+    pub fn agent_app(&self, source: Source) -> Option<&os::apps::App> {
+        match source {
+            Source::T3 => self.t3(),
+            Source::OpenCode => self.opencode(),
+        }
+    }
+    /// The icon of an agent's program: its app, or for OpenCode the program that is running.
+    pub fn agent_icon(&self, source: Source) -> Option<String> {
+        match source {
+            Source::T3 => self.t3().map(|a| a.id.clone()),
+            Source::OpenCode => self.opencode().map(|a| a.id.clone()).or_else(|| self.opencode_exe.clone()),
+        }
+    }
+    /// What the program an agent belongs to is called: "T3 Code", "OpenCode Dev", "OpenCode"…
+    pub fn agent_name(&self, source: Source) -> String {
+        match source {
+            Source::T3 => self.t3().map(|a| a.name.clone()).unwrap_or_else(|| Source::T3.name().into()),
+            Source::OpenCode => self.opencode().map(|a| a.name.clone()).or_else(|| self.opencode_exe.as_deref().map(os::util::file_stem)).unwrap_or_else(|| Source::OpenCode.name().into()),
+        }
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
         let all = || self.agents.iter().flatten();
@@ -621,7 +665,8 @@ impl State {
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
-        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+        let waits = || self.agents.iter().flatten().any(|a| a.phase.waits());
+        t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && (self.t3().is_some_and(|a| a.id == t.id) || self.is_opencode(&t.id)) && waits()
     }
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {
