@@ -382,18 +382,25 @@ fn agy_exe() -> Option<PathBuf> {
     })
 }
 
-/// Runs `agy usage --json` without a window, and gives up after twenty seconds.
+/// Runs `agy usage --json` without a window, and gives up after ninety seconds.
+/// The CLI can take about a minute to answer, so its output is read while it runs.
 fn run_agy(exe: &std::path::Path) -> Option<String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
     let mut child = Command::new(exe).args(["usage", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = vec![];
+        let _ = pipe.read_to_end(&mut out);
+        out
+    });
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < Duration::from_secs(20) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if started.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -401,8 +408,7 @@ fn run_agy(exe: &std::path::Path) -> Option<String> {
             }
         }
     }
-    let mut out = vec![];
-    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    let out = reader.join().ok()?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
