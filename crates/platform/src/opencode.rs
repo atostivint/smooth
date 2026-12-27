@@ -28,7 +28,9 @@ pub fn stamp(root: &Path) -> Option<(u64, SystemTime)> {
 /// Only sessions touched in the last days that are not archived. The status is OpenCode's own:
 /// a session is at work while `time_busy` is newer than `time_idle`, or while it holds an execution
 /// claim (`time_suspended`) or a waiting doorbell. Otherwise `idle_outcome` says how it ended.
-/// A question tool still running is a question the user has not answered yet.
+/// A question tool still running is a question the user has not answered yet. Helpers that are
+/// finished or failed are left out, so the many a thread can start cannot crowd the active ones out
+/// of the limit.
 const SESSIONS: &CStr = c"
 SELECT s.id, COALESCE(s.title, ''), COALESCE(s.directory, ''), COALESCE(s.parent_id, ''),
   COALESCE(CAST(s.time_busy AS TEXT), ''),
@@ -48,6 +50,10 @@ SELECT s.id, COALESCE(s.title, ''), COALESCE(s.directory, ''), COALESCE(s.parent
 FROM session_v2 s
 WHERE s.time_updated > (CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?1 * 86400000)
   AND s.time_archived IS NULL
+  AND (COALESCE(s.parent_id, '') = ''
+    OR (s.time_busy IS NOT NULL AND s.time_busy > COALESCE(s.time_idle, -1))
+    OR s.time_suspended IS NOT NULL
+    OR s.doorbell = 1)
 ORDER BY s.time_updated DESC
 LIMIT 300";
 
@@ -87,6 +93,10 @@ LEFT JOIN message m ON m.id = (
 )
 WHERE s.time_updated > (CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?1 * 86400000)
   AND s.time_archived IS NULL
+  AND (COALESCE(s.parent_id, '') = ''
+    OR (m.id IS NOT NULL AND (
+      json_extract(m.data, '$.role') = 'user'
+      OR (json_extract(m.data, '$.role') = 'assistant' AND json_extract(m.data, '$.time.completed') IS NULL))))
 ORDER BY s.time_updated DESC
 LIMIT 300";
 
