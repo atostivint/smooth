@@ -65,30 +65,62 @@ unsafe trait IPolicyConfig: IUnknown {
 }
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
-#[implement(IAudioEndpointVolumeCallback, IMMNotificationClient)]
-struct Listener(Sender<Cmd>);
+#[implement(IAudioEndpointVolumeCallback, IMMNotificationClient, IAudioSessionNotification, IAudioSessionEvents)]
+struct Listener(Box<dyn Fn()>);
 impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0();
         Ok(())
     }
 }
 impl IMMNotificationClient_Impl for Listener_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0();
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        self.0();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
-        let _ = self.0.send(Cmd::Refresh);
+        self.0();
         Ok(())
     }
     fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+impl IAudioSessionNotification_Impl for Listener_Impl {
+    fn OnSessionCreated(&self, _: Ref<IAudioSessionControl>) -> Result<()> {
+        self.0();
+        Ok(())
+    }
+}
+impl IAudioSessionEvents_Impl for Listener_Impl {
+    fn OnStateChanged(&self, _: AudioSessionState) -> Result<()> {
+        self.0();
+        Ok(())
+    }
+    fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
+        self.0();
+        Ok(())
+    }
+    fn OnDisplayNameChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnIconPathChanged(&self, _: &PCWSTR, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnSimpleVolumeChanged(&self, _: f32, _: BOOL, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnChannelVolumeChanged(&self, _: u32, _: *const f32, _: u32, _: *const GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnGroupingParamChanged(&self, _: *const GUID, _: *const GUID) -> Result<()> {
         Ok(())
     }
 }
@@ -147,14 +179,59 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
+/// Tracks which programs use a microphone.
+pub struct Ears {
+    e: IMMDeviceEnumerator,
+    listener: ComObject<Listener>,
+    /// Our event subscriptions. Must be kept alive, and renewed on each call to `recording`.
+    held: Vec<(IAudioSessionManager2, Vec<Control>)>,
+}
+impl Ears {
+    /// `changed` is called on other threads and must return at once. After it, ask `recording` again.
+    pub fn new(changed: impl Fn() + 'static) -> Result<Ears> {
+        let ears = Ears { e: enumerator()?, listener: ComObject::new(Listener(Box::new(changed))), held: vec![] };
+        unsafe { ears.e.RegisterEndpointNotificationCallback(&ears.listener.to_interface::<IMMNotificationClient>())? };
+        Ok(ears)
+    }
+    /// Register before reading so we don't miss any events.
+    pub fn recording(&mut self) -> Vec<String> {
+        let (on_new, on_state): (IAudioSessionNotification, IAudioSessionEvents) = (self.listener.to_interface(), self.listener.to_interface());
+        let mut out = vec![];
+        unsafe {
+            for (m, list) in self.held.drain(..) {
+                let _ = m.UnregisterSessionNotification(&on_new);
+                list.iter().for_each(|c| drop(c.0.UnregisterAudioSessionNotification(&on_state)));
+            }
+            let Ok(all) = self.e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return out };
+            for d in (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()) {
+                let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
+                let _ = m.RegisterSessionNotification(&on_new);
+                // Looks unused, but Windows only reports new sessions after we've counted the existing ones...
+                let _ = m.GetSessionEnumerator().and_then(|l| l.GetCount());
+                let list = controls(&d).unwrap_or_default();
+                list.iter().for_each(|c| drop(c.0.RegisterAudioSessionNotification(&on_state)));
+                out.extend(sessions(&d).into_iter().filter(|s| s.playing && !s.exe.is_empty()).map(|s| s.exe));
+                self.held.push((m, list));
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
         let Ok(e) = enumerator() else { return };
-        let on_volume: IAudioEndpointVolumeCallback = Listener(own.clone()).into();
-        let on_device: IMMNotificationClient = Listener(own.clone()).into();
+        let refresh = || {
+            let own = own.clone();
+            Listener(Box::new(move || drop(own.send(Cmd::Refresh))))
+        };
+        let on_volume: IAudioEndpointVolumeCallback = refresh().into();
+        let on_device: IMMNotificationClient = refresh().into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
@@ -266,14 +343,15 @@ pub struct Levels {
     pub pulse: f32,
 }
 
-/// Listen to what is being played and report how loud each band is, 30 times a second.
+/// Listen to what `app` plays and report how loud each band is, 30 times a second. `app` is the name the
+/// player has in the media controls.
 /// Only the loudness leaves this function; the sound itself is thrown away.
-pub fn listen(post: Post<Levels>) {
+pub fn listen(app: String, post: Post<Levels>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
     crate::util::thread("levels", move || {
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
-            let _ = capture(me, &post);
+            let _ = capture(me, &app, &post);
             std::thread::sleep(Duration::from_millis(500));
         }
     });
@@ -282,10 +360,44 @@ pub fn stop_listening() {
     LISTENING.fetch_add(1, Relaxed);
 }
 
-const N: usize = 1024;
-fn capture(me: u32, post: &Post<Levels>) -> Result<()> {
+/// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
+/// or the loudest one if the usual one is silent.
+fn output_of(e: &IMMDeviceEnumerator, app: &str) -> Result<IMMDevice> {
     unsafe {
-        let d = enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let usual = e.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let all = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        if all.GetCount()? < 2 {
+            return Ok(usual);
+        }
+        let mut best = (rank(app, &sessions(&usual), peak(&usual), true), usual);
+        for d in (0..all.GetCount()?).filter_map(|i| all.Item(i).ok()) {
+            let r = rank(app, &sessions(&d), peak(&d), false);
+            if r > best.0 {
+                best = (r, d);
+            }
+        }
+        Ok(best.1)
+    }
+}
+fn peak(d: &IMMDevice) -> f32 {
+    unsafe { d.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).and_then(|m| m.GetPeakValue()).unwrap_or(0.0) }
+}
+/// The player itself, then the usual output with any sound at all, then the loudest.
+fn rank(app: &str, playing: &[Session], peak: f32, usual: bool) -> (bool, bool, f32) {
+    let app = app.to_lowercase();
+    let its = |s: &Session| {
+        let stem = std::path::Path::new(&s.exe).file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        s.playing && stem.len() > 2 && app.contains(&stem)
+    };
+    (playing.iter().any(its), usual && peak > 0.0, peak)
+}
+
+const N: usize = 1024;
+fn capture(me: u32, app: &str, post: &Post<Levels>) -> Result<()> {
+    unsafe {
+        let e = enumerator()?;
+        let d = output_of(&e, app)?;
+        let here = take(d.GetId()?);
         let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
         let f = c.GetMixFormat()?;
         let (channels, rate, bits) = ((*f).nChannels as usize, (*f).nSamplesPerSec as f32, (*f).wBitsPerSample);
@@ -326,6 +438,10 @@ fn capture(me: u32, post: &Post<Levels>) -> Result<()> {
             quiet = if out.bands.iter().all(|v| *v < 0.01) { quiet + 1 } else { 0 };
             if quiet < 4 {
                 post(out);
+            }
+            // Nothing to hear for two seconds: is it playing somewhere else by now?
+            if quiet > 0 && quiet % 60 == 0 && take(output_of(&e, app)?.GetId()?) != here {
+                break;
             }
         }
         c.Stop()
@@ -522,5 +638,18 @@ mod tests {
         let mut faint = [0.0; BANDS];
         faint[2] = 0.0005;
         assert_eq!(m.step(faint, 0.033), Levels::default());
+    }
+
+    #[test]
+    fn the_player_decides_which_output() {
+        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
+        let game = [s(r"C:\Games\game.exe", true)];
+        let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";
+        assert!(rank(app, &spotify, 0.1, false) > rank(app, &game, 0.9, true));
+        // Paused there, or a name that says nothing.
+        assert!(rank(app, &[s("Spotify.exe", false)], 0.0, false) < rank(app, &game, 0.9, true));
+        assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) < rank("308046B0AF4A39CB", &game, 0.1, true));
+        assert!(rank("308046B0AF4A39CB", &spotify, 0.9, false) > rank("308046B0AF4A39CB", &[], 0.0, true));
     }
 }
