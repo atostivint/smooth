@@ -56,9 +56,10 @@ Antigravity (through its own CLI, `agy usage`), OpenCode Go and Mistral (the Vib
 them on under *Settings → AI limits*.
 
 **Agents.** If you let several of them work in T3 Code or OpenCode, the pill can tell you when one is done or has a question
-(in T3 Code also when one waits for your permission), and a click brings the open thread or session forward. OpenCode Dev and
-OpenCode are separate apps with their own icons and names, and both are followed, as are older OpenCode databases. Off until
-you switch it on under *Notifications*.
+(in T3 Code also when one waits for your permission), and a click brings the open thread or session forward. Sub-agents at work
+count with the agents: the pill shows how many are running, and one that has a question speaks through the thread or session
+that started it. OpenCode Dev and OpenCode are separate apps with their own icons and names, and both are followed, as are
+older OpenCode databases. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.

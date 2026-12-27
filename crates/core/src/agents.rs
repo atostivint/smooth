@@ -98,28 +98,31 @@ fn phase(r: &Row) -> Phase {
     }
 }
 
-/// The threads the user has started. When a helper of one of them waits, the thread does.
+/// The threads the user has started, and the helpers that are at work now. When a helper of one of them
+/// waits, the thread does, even if the thread itself has already finished.
 pub fn agents(rows: &[Row], source: Source) -> Vec<Agent> {
-    let mut out: Vec<Agent> = rows
-        .iter()
-        .filter(|r| r.parent.is_empty())
-        .map(|r| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r), source })
-        .collect();
+    let agent = |r: &Row| Agent { id: r.id.clone(), title: r.title.trim().into(), project: r.project.clone(), run: r.run.clone(), phase: phase(r), source };
+    let mut out: Vec<Agent> = rows.iter().filter(|r| r.parent.is_empty()).map(agent).collect();
     for r in rows.iter().filter(|r| !r.parent.is_empty()) {
-        let asks = phase(r);
-        if !asks.waits() {
-            continue;
-        }
-        let mut top = r;
         // Helpers can have helpers. Not more often than there are rows, whatever is written there.
+        let mut top = r;
         for _ in 0..rows.len() {
             match rows.iter().find(|p| p.id == top.parent) {
                 Some(p) => top = p,
                 None => break,
             }
         }
-        if let Some(a) = out.iter_mut().find(|a| a.id == top.id && a.phase == Phase::Working) {
-            a.phase = asks;
+        // One that goes in circles or has lost its thread belongs to none.
+        if !top.parent.is_empty() {
+            continue;
+        }
+        let state = phase(r);
+        if state == Phase::Working {
+            out.push(agent(r));
+        } else if state.waits() {
+            if let Some(a) = out.iter_mut().find(|a| a.id == top.id && !a.phase.waits()) {
+                a.phase = state;
+            }
         }
     }
     out
@@ -173,9 +176,26 @@ mod tests {
     fn a_helper_speaks_through_its_thread() {
         let asks = Row { parent: "b".into(), request: "command".into(), ..row("c", "running") };
         let v = agents(&[row("a", "running"), Row { parent: "a".into(), ..row("b", "running") }, asks.clone()], Source::OpenCode);
-        assert_eq!((v.len(), v[0].phase, v[0].title.as_str(), v[0].source), (1, Phase::Approval, "a", Source::OpenCode));
+        assert_eq!((v.len(), v[0].phase, v[0].title.as_str(), v[0].source), (2, Phase::Approval, "a", Source::OpenCode));
+        assert_eq!((v[1].id.as_str(), v[1].phase), ("b", Phase::Working), "the helper that is running is at work too");
         // One that goes in circles.
         assert!(agents(&[Row { parent: "c".into(), ..row("b", "running") }, asks], Source::OpenCode).is_empty());
+    }
+    #[test]
+    fn helpers_at_work_are_counted() {
+        let rows = [row("a", "completed"), Row { parent: "a".into(), ..row("b", "running") }, Row { parent: "b".into(), ..row("c", "running") }];
+        let v = agents(&rows, Source::OpenCode);
+        let shown: Vec<_> = v.iter().map(|a| (a.id.as_str(), a.phase)).collect();
+        assert_eq!(shown, [("a", Phase::Done), ("b", Phase::Working), ("c", Phase::Working)]);
+        // Helpers that are done, failed or stopped do not count.
+        let quiet = [row("a", "running"), Row { parent: "a".into(), ..row("b", "completed") }, Row { parent: "a".into(), ..row("c", "failed") }, Row { parent: "a".into(), ..row("d", "") }];
+        assert_eq!(agents(&quiet, Source::T3).len(), 1);
+    }
+    #[test]
+    fn a_helper_still_speaks_when_its_thread_has_finished() {
+        let asks = Row { parent: "a".into(), request: "user_input".into(), ..row("b", "running") };
+        let v = agents(&[row("a", "completed"), asks], Source::OpenCode);
+        assert_eq!((v.len(), v[0].id.as_str(), v[0].phase), (1, "a", Phase::Question));
     }
     #[test]
     fn only_changes_are_news() {

@@ -224,7 +224,9 @@ archived, their title, folder, parent and state columns — never their messages
 `time_idle`, or while it holds an execution claim or a waiting doorbell; otherwise `idle_outcome` says whether it finished or failed.
 A `question` tool still running is a question waiting for the user. Pending permissions live only in OpenCode's memory, so those sessions
 show as working. Databases from before OpenCode 2 have only the `session` and `message` tables; there the last message says whether
-the session is at work, finished, failed or was interrupted.
+the session is at work, finished, failed or was interrupted. Helpers that are at work count as agents of their own in the pill, while
+one that waits speaks through the top-level session that started it, even after that session has finished. The query leaves out helpers
+that are done or failed, so a thread that starts many of them cannot crowd active sessions out of its limit.
 
 A click hands `opencode://session/<id>` to the OpenCode that is already open — its own program, not the shared `opencode://` URL
 registration, which OpenCode Dev and stable both claim — so the existing window comes forward instead of a second one opening. If
